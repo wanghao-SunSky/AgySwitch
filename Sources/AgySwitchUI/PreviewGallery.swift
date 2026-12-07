@@ -30,7 +30,22 @@ public enum PreviewGallery {
         ]
         let scenarios: [(String, String, MenuFeedback?)] = [
             ("overview", accounts[0].email, .switchResult(target: accounts[0].alias, changed: true, offersReload: true)),
-            ("managed", accounts[0].email, .switchResult(target: accounts[0].alias, changed: true, offersReload: true))
+            ("managed", accounts[0].email, .switchResult(target: accounts[0].alias, changed: true, offersReload: true)),
+            ("quota", accounts[0].email, nil)
+        ]
+        let quota = [
+            UsageQuotaGroup(name: "Gemini Models", buckets: [
+                UsageQuotaBucket(id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h",
+                                 remainingFraction: 0.914, reset: date.addingTimeInterval(8_640)),
+                UsageQuotaBucket(id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly",
+                                 remainingFraction: 0.732, reset: date.addingTimeInterval(458_400))
+            ]),
+            UsageQuotaGroup(name: "Claude and GPT models", buckets: [
+                UsageQuotaBucket(id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h",
+                                 remainingFraction: 1, reset: nil),
+                UsageQuotaBucket(id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly",
+                                 remainingFraction: 1, reset: nil)
+            ])
         ]
         for (name, currentEmail, feedback) in scenarios {
             let pool = PoolSnapshot(registry: Registry(accounts: accounts), currentEmail: currentEmail)
@@ -42,6 +57,7 @@ public enum PreviewGallery {
                     let model = MenuModel(pool: pool, automatic: true, listening: true,
                                           feedback: feedback, language: language)
                     model.showsAddAccount = name == "managed"
+                    if name == "quota" { model.quotaDisplay = .ready(quota) }
                     let view = MenuPopoverView(model: model, referenceDate: date)
                     try render(view, appearance: appearance, scheme: scheme,
                                to: directory.appendingPathComponent("\(name)\(suffix)-\(variant).png"))

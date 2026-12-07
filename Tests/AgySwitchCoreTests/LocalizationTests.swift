@@ -65,6 +65,23 @@ final class LocalizationTests: XCTestCase {
         check("Still running (2) · Couldn’t check agy processes", "仍在运行 (2) · 无法检查 agy 进程")
     }
 
+    func testQuotaLabelsMatchBothLanguages() {
+        for (label, english, chinese) in [
+            (AppLabel.quotaOnHover, "Show Quota on Hover", "悬停显示额度"),
+            (.quotaLoading, "Checking quota…", "正在读取额度…"),
+            (.fiveHourRemaining, "5h left", "5 小时剩余"),
+            (.weeklyRemaining, "Weekly left", "周剩余"),
+            (.resetsIn, "Resets in", "重置倒计时"),
+            (.quotaAgyNotFound, "agy not found", "未找到 agy"),
+            (.quotaUpdateRequired, "Update agy to 1.5.22+", "请升级 agy 至 1.5.22 以上"),
+            (.quotaSignedOut, "Sign in to this account again", "该账号登录已失效，请重新登录"),
+            (.quotaUnavailable, "Couldn’t read quota", "暂时无法读取额度")
+        ] {
+            XCTAssertEqual(DisplayLanguage.en[label], english)
+            XCTAssertEqual(DisplayLanguage.zhHans[label], chinese)
+        }
+    }
+
     func testParameterizedMessagesUseLocalizedGrammarAndInterpolateValues() {
         let examples: [(LocalizedText, String, String)] = [
             (.hours(1), "1 hour", "1 小时"),

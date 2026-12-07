@@ -11,6 +11,7 @@ final class LocalWork {
     static let logDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".gemini/antigravity-cli/log", isDirectory: true)
     private let queue = DispatchQueue(label: "com.agyacct.agyswitch.local", qos: .userInitiated)
+    private let quotaQueue = DispatchQueue(label: "com.agyacct.agyswitch.quota", qos: .userInitiated)
     private let pool = AccountPool()
     private var watcher: AutoSwitchWatcher?
     private var timer: DispatchSourceTimer?
@@ -34,6 +35,10 @@ final class LocalWork {
         try await withCheckedThrowingContinuation { continuation in
             perform(operation, changedLogin: { _ in false }) { continuation.resume(with: $0) }
         }
+    }
+
+    func loadQuota(accountID: String, executable: URL?) async throws -> [UsageQuotaGroup] {
+        try await pool.loadQuota(accountID: accountID, executable: executable, on: quotaQueue)
     }
 
     func refresh(_ completion: @escaping (Result<PoolSnapshot, Error>) -> Void) {
@@ -62,7 +67,7 @@ final class LocalWork {
     func finish(_ completion: @escaping () -> Void) {
         queue.async {
             self.stopWatcher()
-            DispatchQueue.main.async(execute: completion)
+            self.quotaQueue.async { DispatchQueue.main.async(execute: completion) }
         }
     }
 

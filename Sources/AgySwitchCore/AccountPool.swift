@@ -91,6 +91,64 @@ public final class AccountPool {
 
     public func currentEmail() throws -> String? { try active()?.identity.email.lowercased() }
 
+    public func loadQuota(accountID: String, executable: URL?, on queue: DispatchQueue) async throws -> [UsageQuotaGroup] {
+        try await loadQuota(accountID: accountID, executable: executable, on: queue, using: UsageQuota())
+    }
+
+    func loadQuota(accountID: String, executable: URL?, on queue: DispatchQueue,
+                   using usage: UsageQuota) async throws -> [UsageQuotaGroup] {
+        try await UsageQuota.perform(on: queue) { [self] cancellation in
+            do {
+                let executable = try UsageQuota.validateExecutable(executable)
+                let (account, snapshot) = try store.locked { registry -> (Account, Data?) in
+                    guard let account = registry.accounts.first(where: { $0.id == accountID }) else {
+                        throw UsageQuotaError.signedOut
+                    }
+                    if try activeEmailForQuota() == account.email.lowercased() {
+                        return (account, nil)
+                    }
+                    guard let raw = try vault.read(account) else { throw UsageQuotaError.signedOut }
+                    return (account, raw)
+                }
+
+                let credential = try snapshot.map { try UsageCredential($0, email: account.email) }
+                let result = try usage.run(executable: executable, credential: credential, cancellation: cancellation)
+                try cancellation.check()
+                if let snapshot, let credential, let refreshed = result.refreshedCredential,
+                   let updated = try credential.refreshedBytes(refreshed, email: account.email, now: clock()) {
+                    try store.locked(write: true) { registry in
+                        try cancellation.check()
+                        guard let current = registry.accounts.first(where: { $0.id == account.id }),
+                              current.addedAt == account.addedAt, current.store == account.store,
+                              current.email.lowercased() == account.email.lowercased(),
+                              try activeEmailForQuota() != current.email.lowercased(),
+                              try vault.read(current) == snapshot else { return }
+                        try vault.write(current, raw: updated)
+                    }
+                } else if snapshot == nil {
+                    // A switch in another process can happen after the read lock is released.
+                    let stillActive = try store.locked { registry in
+                        try activeEmailForQuota() == account.email.lowercased()
+                            && registry.accounts.first(where: { $0.id == account.id })?.lastUsedAt == account.lastUsedAt
+                    }
+                    guard stillActive else {
+                        throw UsageQuotaError.unavailable
+                    }
+                }
+                try cancellation.check()
+                do { return try UsageQuota.parse(result.stdout) }
+                catch { throw UsageQuotaError.classify(result.stderr) }
+            } catch {
+                try cancellation.check()
+                throw error as? UsageQuotaError ?? .unavailable
+            }
+        }
+    }
+
+    private func activeEmailForQuota() throws -> String? {
+        try readActive().flatMap { try? Identity.parse($0).email.lowercased() }
+    }
+
     public func inspect(logDirectory: URL) throws -> PoolCheck {
         try store.locked { registry in
             let active = try active()

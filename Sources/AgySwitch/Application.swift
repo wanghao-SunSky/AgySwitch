@@ -9,6 +9,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let model = MenuModel()
     private let clientReloader = ClientReloader(processes: LocalProcessControl(), desktop: WorkspaceDesktopControl())
     private let autoReloadKey = "autoReloadClientsOnSwitch"
+    private let quotaOnHoverKey = "quotaOnHover"
     private var clientReloadTask: Task<Void, Never>?
     private let work = LocalWork()
     private let preferences = UserDefaults.standard
@@ -22,9 +23,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         preferences.register(defaults: [autoReloadKey: false, "autoWatchEnabled": false, "defaultCooldownSeconds": 18_000,
+                                        quotaOnHoverKey: true,
                                         AppLanguage.preferenceKey: AppLanguage.system.rawValue])
         model.language = preferences.string(forKey: AppLanguage.preferenceKey).flatMap(AppLanguage.init(rawValue:)) ?? .system
         model.autoReload = preferences.bool(forKey: autoReloadKey)
+        model.setQuotaEnabled(preferences.bool(forKey: quotaOnHoverKey))
+        model.loadQuota = { [work] id in
+            try await work.loadQuota(accountID: id, executable: Self.agyExecutable())
+        }
         model.automatic = preferences.bool(forKey: "autoWatchEnabled")
         let cooldown = preferences.integer(forKey: "defaultCooldownSeconds")
         if [18_000, 10_800, 3_600].contains(cooldown) { model.cooldown = cooldown }
@@ -63,6 +69,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        model.setPopoverVisible(false)
         work.finish { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
@@ -88,12 +95,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func popoverWillClose(_ notification: Notification) {
-        model.clearHover()
         model.setPopoverVisible(false)
     }
 
     private func handle(_ action: MenuAction) {
         switch action {
+        case .setQuotaOnHover(let enabled):
+            model.setQuotaEnabled(enabled)
+            preferences.set(enabled, forKey: quotaOnHoverKey)
         case .setAutoReload(let enabled):
             model.autoReload = enabled
             preferences.set(enabled, forKey: autoReloadKey)

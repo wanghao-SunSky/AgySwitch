@@ -99,6 +99,8 @@ public struct LocalizedText: Equatable {
 
 public enum AppLabel: CaseIterable {
     case autoReload, reloadMenu, reloadClients, reloadingClients, reloadResult
+    case quotaOnHover, quotaLoading, fiveHourRemaining, weeklyRemaining, resetsIn
+    case quotaAgyNotFound, quotaUpdateRequired, quotaSignedOut, quotaUnavailable
     case language, followSystem
     case listening, listenerStopped, refresh
     case enableLoginItem, disableLoginItem, openLogs, inspect, quit, more
@@ -115,6 +117,15 @@ public enum AppLabel: CaseIterable {
     public var text: LocalizedText {
         switch self {
         case .autoReload: return .init("Auto-Reload Clients on Switch", "切号后自动重载客户端")
+        case .quotaOnHover: return .init("Show Quota on Hover", "悬停显示额度")
+        case .quotaLoading: return .init("Checking quota…", "正在读取额度…")
+        case .fiveHourRemaining: return .init("5h left", "5 小时剩余")
+        case .weeklyRemaining: return .init("Weekly left", "周剩余")
+        case .resetsIn: return .init("Resets in", "重置倒计时")
+        case .quotaAgyNotFound: return .init("agy not found", "未找到 agy")
+        case .quotaUpdateRequired: return .init("Update agy to 1.5.22+", "请升级 agy 至 1.5.22 以上")
+        case .quotaSignedOut: return .init("Sign in to this account again", "该账号登录已失效，请重新登录")
+        case .quotaUnavailable: return .init("Couldn’t read quota", "暂时无法读取额度")
         case .reloadMenu: return .init("Reload agy & Desktop", "重载 agy 与桌面版")
         case .reloadClients: return .init("Reload Clients", "立即重载")
         case .reloadingClients: return .init("Reloading clients…", "正在重载客户端…")

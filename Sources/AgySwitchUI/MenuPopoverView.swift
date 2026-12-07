@@ -3,7 +3,7 @@ import SwiftUI
 
 public enum MenuAction {
     case refresh, checkLogin, inspect, openLogs, toggleLoginItem, quit
-    case reloadClients, setAutoReload(Bool)
+    case reloadClients, setAutoReload(Bool), setQuotaOnHover(Bool)
     case beginAddAccount
     case save(alias: String, email: String)
     case select(String), next, rename(id: String, alias: String), remove(String)
@@ -45,20 +45,88 @@ public struct MenuFeedback: Equatable {
     }
 }
 
+@MainActor
 public final class MenuModel: ObservableObject {
-    @Published public private(set) var pool: PoolSnapshot
-    @Published var hoveredAccount: String?
+    enum QuotaDisplay: Equatable {
+        case loading, ready([UsageQuotaGroup]), failed(UsageQuotaError)
+    }
 
-    @MainActor func hover(_ id: String, inside: Bool) {
-        if inside {
-            if hoveredAccount != id { hoveredAccount = id }
-        } else if hoveredAccount == id {
-            clearHover()
+    private struct CachedQuota {
+        let groups: [UsageQuotaGroup]
+        let fetchedAt: TimeInterval
+    }
+
+    @Published public private(set) var pool: PoolSnapshot
+    @Published private(set) var hoveredAccount: String?
+    @Published public private(set) var quotaEnabled = true
+    @Published var quotaDisplay: QuotaDisplay?
+    public var loadQuota: (String) async throws -> [UsageQuotaGroup] = { _ in throw UsageQuotaError.unavailable }
+    var quotaClock = { ProcessInfo.processInfo.systemUptime }
+    private var quotaCache: [String: CachedQuota] = [:]
+    private var hoverTask: Task<Void, Never>?
+
+    func hover(_ id: String, inside: Bool) {
+        guard inside else {
+            if hoveredAccount == id { clearHover() }
+            return
+        }
+        guard hoveredAccount != id else { return }
+        clearHover()
+        hoveredAccount = id
+        guard quotaEnabled, !busy else { return }
+        if let cached = quotaCache[id], quotaClock() - cached.fetchedAt < 300 {
+            quotaDisplay = .ready(cached.groups)
+            return
+        }
+
+        hoverTask = Task { [weak self, loadQuota] in
+            do {
+                try await Task.sleep(for: .milliseconds(220))
+                try Task.checkCancellation()
+                self?.quotaDisplay = .loading
+                let groups = try await loadQuota(id)
+                try Task.checkCancellation()
+                guard let self else { return }
+                quotaCache[id] = CachedQuota(groups: groups, fetchedAt: quotaClock())
+                quotaDisplay = .ready(groups)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.quotaDisplay = .failed(error as? UsageQuotaError ?? .unavailable)
+            }
         }
     }
 
-    @MainActor public func clearHover() {
+    public func setQuotaEnabled(_ enabled: Bool) {
+        guard quotaEnabled != enabled else { return }
+        let id = hoveredAccount
+        clearHover()
+        quotaEnabled = enabled
+        if enabled, let id { hover(id, inside: true) }
+    }
+
+    func refresh() {
+        clearHover()
+        quotaCache.removeAll()
+        send(.refresh)
+    }
+
+    public func clearHover() {
+        hoverTask?.cancel()
+        hoverTask = nil
+        if quotaDisplay != nil { quotaDisplay = nil }
         if hoveredAccount != nil { hoveredAccount = nil }
+    }
+
+    private func invalidateQuota(for snapshot: PoolSnapshot) {
+        if snapshot.currentEmail?.lowercased() != pool.currentEmail?.lowercased() {
+            for id in [pool.activeID, snapshot.activeID].compactMap({ $0 }) {
+                quotaCache.removeValue(forKey: id)
+            }
+            clearHover()
+        }
+        let ids = Set(snapshot.registry.accounts.map(\.id))
+        quotaCache = quotaCache.filter { ids.contains($0.key) }
+        if let hoveredAccount, !ids.contains(hoveredAccount) { clearHover() }
     }
 
     @Published public var autoReload = false
@@ -68,8 +136,12 @@ public final class MenuModel: ObservableObject {
     @Published public var opensAtLogin: Bool
     @Published public var feedback: MenuFeedback?
     @Published public private(set) var refreshError: AppError?
-    @Published public var accountActionInProgress = false
-    @Published public var pendingClientReloads = 0
+    @Published public var accountActionInProgress = false {
+        didSet { if busy { clearHover() } }
+    }
+    @Published public var pendingClientReloads = 0 {
+        didSet { if busy { clearHover() } }
+    }
     public var busy: Bool { accountActionInProgress || pendingClientReloads > 0 }
     @Published public var showsAddAccount = false
     @Published public var signInStarted = false {
@@ -109,6 +181,7 @@ public final class MenuModel: ObservableObject {
             finishSignIn()
         }
         guard pool != snapshot else { return false }
+        invalidateQuota(for: snapshot)
         pool = snapshot
         return true
     }
@@ -119,6 +192,7 @@ public final class MenuModel: ObservableObject {
     }
 
     public func setPopoverVisible(_ visible: Bool) {
+        if !visible { clearHover() }
         popoverVisible = visible
         updateLoginPolling()
     }
@@ -131,14 +205,17 @@ public final class MenuModel: ObservableObject {
         }
         guard loginPoll == nil else { return }
         let timer = Timer(fire: Date(timeIntervalSinceNow: 2), interval: 2, repeats: true) { [weak self] _ in
-            self?.send(.checkLogin)
+            MainActor.assumeIsolated { self?.send(.checkLogin) }
         }
         timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         loginPoll = timer
     }
 
-    deinit { loginPoll?.invalidate() }
+    deinit {
+        hoverTask?.cancel()
+        loginPoll?.invalidate()
+    }
 
     public func finishSignIn() {
         guard signInStarted else { return }
@@ -149,6 +226,7 @@ public final class MenuModel: ObservableObject {
     public var unsavedEmail: String? { pool.activeID == nil ? pool.currentEmail : nil }
 }
 
+@MainActor
 public struct MenuPopoverView: View {
     public static let width: CGFloat = 316
     public static let symbol = "arrow.left.arrow.right"
@@ -259,7 +337,7 @@ public struct MenuPopoverView: View {
             .accessibilityLabel(language[.addAccount])
             .accessibilityAddTraits(model.showsAddAccount ? .isSelected : [])
 
-            Button { model.send(.refresh) } label: {
+            Button { model.refresh() } label: {
                 Image(systemName: "arrow.clockwise")
                     .frame(width: 24, height: 24)
             }
@@ -451,9 +529,11 @@ public struct MenuPopoverView: View {
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(model.busy || accounts.isEmpty || (accounts.count == 1 && activeID != nil))
 
-            // Reserve room for action feedback so its arrival and expiry don't move the controls.
+            let quotaHeight: CGFloat = model.quotaEnabled ? 96 : 48
             ZStack(alignment: .topLeading) {
-                if let feedback = model.feedback {
+                if model.quotaEnabled, let quota = model.quotaDisplay, !model.busy {
+                    quotaView(quota)
+                } else if let feedback = model.feedback {
                     ViewThatFits(in: .vertical) {
                         feedbackView(feedback).fixedSize(horizontal: false, vertical: true)
                         ScrollView { feedbackView(feedback) }
@@ -461,8 +541,84 @@ public struct MenuPopoverView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 48, alignment: .topLeading)
+            .frame(height: quotaHeight, alignment: .topLeading)
         }
+    }
+
+    private func quotaView(_ quota: MenuModel.QuotaDisplay) -> some View {
+        Group {
+            switch quota {
+            case .loading:
+                Text(language[.quotaLoading])
+            case let .failed(error):
+                Text(language[error.label])
+            case let .ready(groups):
+                TimelineView(.periodic(from: .now, by: 60)) { tick in
+                    let now = referenceDate ?? tick.date
+                    let table = quotaTable(groups, now: now)
+                    ViewThatFits(in: [.horizontal, .vertical]) {
+                        table.fixedSize()
+                        ScrollView([.vertical, .horizontal]) { table }
+                    }
+                }
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.top, 3)
+    }
+
+    private func quotaTable(_ groups: [UsageQuotaGroup], now: Date) -> some View {
+        let windows = Set(groups.flatMap { $0.buckets.map(\.window) })
+        let columns = ["5h", "weekly"].filter(windows.contains) + windows.subtracting(["5h", "weekly"]).sorted()
+        return Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+            GridRow {
+                Color.clear.frame(width: 86, height: 1)
+                ForEach(columns, id: \.self) { window in
+                    Text(window == "5h" ? language[.fiveHourRemaining] :
+                            window == "weekly" ? language[.weeklyRemaining] : window)
+                        .frame(width: 86, alignment: .leading)
+                }
+            }
+            ForEach(groups.indices, id: \.self) { index in
+                let group = groups[index]
+                GridRow {
+                    Text(group.name == "Gemini Models" ? "Gemini" :
+                            group.name == "Claude and GPT models" ? "Claude / GPT" : group.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 86, alignment: .leading)
+                    ForEach(columns, id: \.self) { window in
+                        if let bucket = group.buckets.first(where: { $0.window == window }) {
+                            quotaCell(bucket, now: now)
+                        } else {
+                            Text("—").foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func quotaCell(_ bucket: UsageQuotaBucket, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(bucket.remainingFraction.formatted(.percent.precision(.fractionLength(0...1))))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(bucket.remainingFraction == 0 ? Color.red :
+                                    bucket.remainingFraction < 0.25 ? Color.orange : Color.primary)
+            if let reset = bucket.reset, reset > now {
+                let duration = LocalizedText.cooldownCountdown(reset.timeIntervalSince(now)).localized(in: language)
+                HStack(spacing: 2) {
+                    Image(systemName: "clock").font(.system(size: 8))
+                    Text(duration)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(language[.resetsIn] + " " + duration)
+            }
+        }
+        .monospacedDigit()
+        .frame(width: 86, alignment: .leading)
     }
 
     private func feedbackView(_ feedback: MenuFeedback) -> some View {
@@ -529,6 +685,7 @@ public struct MenuPopoverView: View {
     }
 }
 
+@MainActor
 struct MoreButton: View {
     @ObservedObject var model: MenuModel
     @State private var anchor = NSView()
@@ -587,6 +744,7 @@ struct MoreButton: View {
             item.isEnabled = enabled
             menu.addItem(item)
         }
+        add(.quotaOnHover, .setQuotaOnHover(!model.quotaEnabled), checked: model.quotaEnabled)
         add(.autoReload, .setAutoReload(!model.autoReload), checked: model.autoReload)
         add(.reloadMenu, .reloadClients, enabled: !model.busy)
         menu.addItem(.separator())
@@ -597,6 +755,17 @@ struct MoreButton: View {
         add(.quit, .quit)
         menu.items.last?.keyEquivalent = "q"
         return menu
+    }
+}
+
+private extension UsageQuotaError {
+    var label: AppLabel {
+        switch self {
+        case .agyNotFound: return .quotaAgyNotFound
+        case .updateRequired: return .quotaUpdateRequired
+        case .signedOut: return .quotaSignedOut
+        case .unavailable: return .quotaUnavailable
+        }
     }
 }
 

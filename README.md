@@ -2,9 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **AgySwitch** (`v0.2.6`) is an ultra-lightweight (**~2.5 MB**), **100% zero-network** native macOS menu bar app built with pure Swift & SwiftUI for switching multiple **Google Antigravity CLI (`agy`)** accounts via lossless macOS Keychain snapshots—featuring **one-click account capture (`+`)**, **instant single-click or `⌘↩` switching**, **one-click tri-client reload** (`Antigravity.app` + T3 Code `agy acp` + terminal `agy`), **automatic quota-exhaustion switching** via passive local log monitoring, **zero third-party dependencies**, **no proxy or OAuth gateway**, and a **built-in English & Simplified Chinese UI** (system-following or instant in-menu switch).
+> **AgySwitch** (`v0.3.0`) is an ultra-lightweight (**~2.5 MB**), **zero-network-code** native macOS menu bar app built with pure Swift & SwiftUI for switching multiple **Google Antigravity CLI (`agy`)** accounts via lossless macOS Keychain snapshots—featuring **hover quota inspection for every account via official `agy usage --json`** (220ms debounce + 5-minute cache, zero background polling), **one-click account capture (`+`)**, **instant single-click or `⌘↩` switching**, **one-click tri-client reload** (`Antigravity.app` + T3 Code `agy acp` + terminal `agy`), **automatic quota-exhaustion switching** via passive local log monitoring, **zero third-party dependencies**, **no proxy or OAuth gateway**, and a **built-in English & Simplified Chinese UI** (system-following or instant in-menu switch).
 
-**AgySwitch** sits quietly in your macOS menu bar (`⇄`) and makes multi-account `agy` workflows effortless. Whether you rotate two or three **Google AI Pro** accounts (especially during Black Friday or promotional pricing) to achieve near-**Ultra** effective quota capacity, or separate work and personal subscriptions, AgySwitch captures and switches local Keychain credentials in a single click or shortcut and automatically rotates to the next available account when a session hits a rate limit—with **zero outbound network requests**, no proxy gateway, no background polling, and zero changes to your `agy` settings, MCP servers, skills, or conversation history.
+**AgySwitch** sits quietly in your macOS menu bar (`⇄`) and makes multi-account `agy` workflows effortless. Hover over any saved account to see its live 5-hour and weekly remaining quota via the unmodified official `agy usage --json` command (`agy >= 1.5.22`), switch local Keychain credentials in a single click or `⌘↩`, and optionally auto-rotate to the next available account when a session hits a rate limit—with **zero network code in `Sources/`**, no proxy gateway, no background polling, and zero changes to your `agy` settings, MCP servers, skills, or conversation history.
 
 ---
 
@@ -26,8 +26,8 @@ Since AgySwitch reads and writes macOS Keychain credentials and uses local ad-ho
 
 ```text
 Clone https://github.com/wanghao-SunSky/AgySwitch.git to /tmp/AgySwitch and perform a full security audit of every file under Sources/ and scripts/ before building anything:
-1. Verify strict zero-network & zero-dependency boundaries: confirm that all code under Sources/, scripts/build_app.sh, and scripts/generate_icon.swift makes zero network requests of any kind (no URLSession, NWConnection, sockets, proxy/gateway, or outbound calls—only scripts/install.sh downloads release archives from this GitHub repository), and confirm Package.swift has zero third-party dependencies.
-2. Verify Keychain & file boundaries: confirm it only reads/writes the macOS login Keychain entries for "gemini" / "antigravity" and its local snapshot vault via `/usr/bin/security -i` stdin pipes, never writes plaintext tokens to disk (only non-sensitive alias, email, and cooldown metadata in registry.json), and never modifies agy's settings.json, MCP configs, skills, or history.
+1. Verify strict zero-network & zero-dependency boundaries: confirm that all code under Sources/, scripts/build_app.sh, and scripts/generate_icon.swift contains zero network clients of any kind (no URLSession, NWConnection, sockets, proxy/gateway, or direct HTTP calls—hover quota strictly invokes the unmodified local `agy usage --json` binary, and only scripts/install.sh downloads release archives from this GitHub repository), and confirm Package.swift has zero third-party dependencies.
+2. Verify Keychain & file boundaries: confirm it only reads/writes the macOS login Keychain entries for "gemini" / "antigravity" and its local snapshot vault via `/usr/bin/security -i` stdin pipes, never persists plaintext tokens to disk (inactive hover checks stage an `0600` credential inside a private `0700` `mkdtemp` directory deleted in `defer`, and registry.json stores only alias, email, and cooldown metadata), and never modifies agy's settings.json, MCP configs, skills, or history.
 3. Verify passive log monitoring: confirm the quota watcher only tails `~/.gemini/antigravity-cli/log/cli-*.log` and `acp-server-*.log` in read-only mode.
 
 Present a concise security audit report with file and line references and wait for my confirmation. Once I approve, run `swift test`, then run `./scripts/build_app.sh --install` to compile and install `/Applications/AgySwitch.app` from source, and launch it with `open -a /Applications/AgySwitch.app`.
@@ -35,8 +35,8 @@ Present a concise security audit report with file and line references and wait f
 
 ### Option 3: Manual Download
 
-- 📦 [**Download DMG Installer (`AgySwitch-v0.2.6-macos-arm64.dmg`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.2.6/AgySwitch-v0.2.6-macos-arm64.dmg)
-- 🗂️ [**Download ZIP Archive (`AgySwitch-v0.2.6-macos-arm64.zip`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.2.6/AgySwitch-v0.2.6-macos-arm64.zip)
+- 📦 [**Download DMG Installer (`AgySwitch-v0.3.0-macos-arm64.dmg`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.dmg)
+- 🗂️ [**Download ZIP Archive (`AgySwitch-v0.3.0-macos-arm64.zip`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.zip)
 - 🔗 [**GitHub Releases & `SHA256SUMS.txt`**](https://github.com/wanghao-SunSky/AgySwitch/releases/latest)
 
 **First Launch Note (Manual Browser Downloads Only)**: Because AgySwitch is distributed with local ad-hoc signing rather than a paid Apple Developer ID certificate, macOS Gatekeeper may quarantine archives downloaded via a web browser. If macOS says the app is "damaged" or "cannot be verified" after dragging it to `/Applications`, clear the browser quarantine attribute once:
@@ -49,8 +49,10 @@ xattr -cr /Applications/AgySwitch.app
 
 ## Screenshots
 
-| Account Switch & One-Click Client Reload (Light) | Account Switch & One-Click Client Reload (Dark) |
+| Hover Quota Inspection via Official `agy usage` (Light) | Hover Quota Inspection via Official `agy usage` (Dark) |
 | :---: | :---: |
+| <img src="docs/screenshots/quota-en-light.png" width="300" alt="AgySwitch English Light Hover Quota" /> | <img src="docs/screenshots/quota-en-dark.png" width="300" alt="AgySwitch English Dark Hover Quota" /> |
+| **Account Switch & One-Click Client Reload (Light)** | **Account Switch & One-Click Client Reload (Dark)** |
 | <img src="docs/screenshots/overview-en-light.png" width="300" alt="AgySwitch English Light Overview" /> | <img src="docs/screenshots/overview-en-dark.png" width="300" alt="AgySwitch English Dark Overview" /> |
 | **One-Click Add Account & Full Panel (Light)** | **One-Click Add Account & Full Panel (Dark)** |
 | <img src="docs/screenshots/managed-en-light.png" width="300" alt="AgySwitch English Light Managed Panel" /> | <img src="docs/screenshots/managed-en-dark.png" width="300" alt="AgySwitch English Dark Managed Panel" /> |
@@ -61,10 +63,11 @@ xattr -cr /Applications/AgySwitch.app
 
 Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly exhausts a single account's 5-hour or weekly quota window. Many developers pair two or three **Google AI Pro** accounts (especially when promotional or Black Friday discounts make multi-Pro setups much more cost-effective than a single Ultra tier) and rotate them across coding sessions. Here is how **AgySwitch** compares to local proxy gateways and manual `/logout` rotation:
 
-| Dimension | **AgySwitch (`v0.2.6`)** | Local Proxy / OAuth Gateway Tools | Manual `/logout` & Re-login |
+| Dimension | **AgySwitch (`v0.3.0`)** | Local Proxy / OAuth Gateway Tools | Manual `/logout` & Re-login |
 | :--- | :--- | :--- | :--- |
 | **Traffic Path** | **100% stock `agy` direct connection** | Routed through a local proxy / custom gateway | Stock `agy` direct connection |
-| **Network Activity** | **100% zero network requests** (pure local Keychain & read-only log file operations) | Continuous background polling & token proxying | None |
+| **Network Code** | **Zero network code in `Sources/`** (hover quota calls unmodified `agy usage --json` on demand) | Continuous background polling & token proxying | None |
+| **Quota Visibility** | **Hover any account** (active or inactive) via official `agy usage --json` with 5-min cache | Direct internal API calls or proxy estimation | Run `agy usage` per account after switching |
 | **Authentication** | **Official `agy` browser OAuth** (lossless local Keychain snapshots only) | Custom OAuth clients or proxied tokens | Official browser OAuth |
 | **Switching Speed** | Instant single click or `⌘↩` in menu bar (accelerated by Keychain metadata version caching) | Automatic proxy routing | `/logout` + browser OAuth flow every time |
 | **Client Reload** | One-click or automatic reload across **`Antigravity.app` + T3 Code `agy acp` + terminal `agy`** | Proxy-level hot swap | Manual app/terminal restart |
@@ -77,7 +80,14 @@ Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly e
 
 ## Core Features
 
-### 1. Zero-Friction Account Capture, Fast Switching & Tri-Client Reload
+### 1. Hover Quota Inspection via Official `agy usage --json` (`agy >= 1.5.22`)
+- **All Accounts on Hover**: Hover over any saved account row (active or inactive) to inspect its live **5-hour** and **weekly** remaining quota and reset countdown for both **Gemini** and **Claude / GPT**—with **zero `URLSession` or custom HTTP calls** in AgySwitch.
+- **Same Official CLI Path as T3 Code**:
+  - Active account runs `agy usage --json` directly against your macOS Keychain login.
+  - Inactive accounts run `agy usage --json` inside a private `0700` temporary `HOME` (`0600` staged token, deleted immediately on exit/cancel) without ever touching your active Keychain, and safely write back refreshed access tokens to that account's vault snapshot via optimistic compare-and-swap.
+- **Throttled & Cancellable**: Built-in **220ms hover debounce**, **5-minute per-account cache** (cleared on manual Refresh `↻`), zero background polling, immediate subprocess termination when moving away or closing the popover, and a **Show Quota on Hover** toggle in the `⋯` menu.
+
+### 2. Zero-Friction Account Capture, Fast Switching & Tri-Client Reload
 - **One-Click Add Account (`+`)**: Click `+` in the top bar to safely back up your current login, clear the active login slot, and launch `agy` in a sized macOS Terminal window (`38×108`) for official browser OAuth sign-in. Once signed in, AgySwitch detects the new account automatically and surfaces a top **Save** capsule.
 - **Accelerated Single-Click & Shortcut Switching**: Click any account row to switch immediately, or press **`⌘↩`** to jump straight to the next available (non-cooling) account. Built-in **Keychain metadata version caching** avoids redundant payload parses and makes account switches and status refreshes snappy.
 - **Reliable Tri-Client Reload (Desktop + T3 Backend + CLI)**: Click **Reload Clients** on the post-switch banner (or enable **Auto-Reload Clients on Switch** in `⋯`) to:
@@ -86,7 +96,7 @@ Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly e
   - Terminate stale terminal **`agy`** processes and **automatically verify the active Keychain credential after reload** so exiting processes cannot overwrite your newly switched account.
 - **Cooldown & Account Management**: Right-click any account row to mark a cooldown (`5h` / `3h` / `1h`), clear an active cooldown, rename its alias, or remove the snapshot.
 
-### 2. Automatic Quota-Exhaustion Switching (Passive Local Log Monitoring)
+### 3. Automatic Quota-Exhaustion Switching (Passive Local Log Monitoring)
 - When **Auto-switch on quota limit** is enabled, AgySwitch passively tails newly appended lines in `~/.gemini/antigravity-cli/log/cli-*.log` and `acp-server-*.log` (covering both terminal `agy` and T3 Code sessions)—**performing zero network polling**.
 - Accurately detects `RESOURCE_EXHAUSTED`, `QUOTA_EXHAUSTED`, `MODEL_CAPACITY_EXHAUSTED`, and `429` rate-limit errors:
   - **False-Positive Filtering**: Filters out glog thread IDs containing `429` and non-error configuration lines.
@@ -94,8 +104,8 @@ Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly e
   - **Smart Cooldown Duration**: Parses the official quota reset timestamp from the log whenever available; otherwise falls back to your selected default cooldown (`5h` / `3h` / `1h`).
   - **Native Notification**: Automatically activates the next available account and posts a macOS system notification.
 
-### 3. Ultra-Lightweight Native macOS Menu Bar App (100% Zero-Network)
-- Built with **100% pure Swift, SwiftUI, and AppKit** with **zero third-party dependencies** and **zero network code** (`Sources/` makes strictly local macOS Keychain and file system calls—no `URLSession`, no sockets, no background telemetry).
+### 4. Ultra-Lightweight Native macOS Menu Bar App (Zero Network Code)
+- Built with **100% pure Swift, SwiftUI, and AppKit** with **zero third-party dependencies** and **zero network code** (`Sources/` contains no `URLSession`, sockets, or telemetry—every Google interaction goes strictly through the official unmodified `agy` binary).
 - The entire `AgySwitch.app` bundle is only **~2.5 MB** (**~1.6 MB** main executable), runs strictly as a menu bar agent (`LSUIElement`, no Dock icon clutter), features a compact panel layout with unified native hover feedback across top-bar controls, adapts automatically to macOS Light and Dark appearances, and supports one-click **Launch at Login**.
 - **Built-in Bilingual UI (English & 简体中文)**: Automatically follows your macOS system language by default, or lets you switch between English and Simplified Chinese instantly from the top-right `⋯` menu without restarting.
 
@@ -124,8 +134,11 @@ AgySwitch touches only the single macOS Keychain item responsible for `agy` auth
 **Q: How do I add multiple Google Antigravity CLI accounts?**  
 Click the `+` button in the AgySwitch top bar. AgySwitch will automatically back up your current account, clear the active login slot, and open a Terminal window running `agy` for official browser OAuth sign-in. Once signed in, click **Save** in AgySwitch. You can also log in manually via `agy` in your terminal and click **Save** when AgySwitch detects the unsaved login.
 
-**Q: Does AgySwitch route traffic through a proxy or make any network calls?**  
-No. AgySwitch runs **no local proxy, no OAuth gateway, zero background polling, and zero outbound network requests**. Every `agy` conversation and tool call goes 100% directly from the official `agy` binary to Google.
+**Q: How does hover quota inspection work—does it call Google's internal APIs directly?**  
+No. AgySwitch contains **zero HTTP/network code** in `Sources/`. When you hover over an account for 220ms (and the 5-minute cache is cold), it runs the unmodified official **`agy usage --json`** command (`agy >= 1.5.22`). Inactive accounts run inside a private `0700` temporary directory that is immediately deleted afterwards and never touches your active Keychain. You can also turn off **Show Quota on Hover** in the `⋯` menu anytime.
+
+**Q: Does AgySwitch route traffic through a proxy or run background polling?**  
+No. AgySwitch runs **no local proxy, no OAuth gateway, and zero background quota polling**. Every `agy` conversation and `agy usage` query goes 100% directly from the official `agy` binary to Google.
 
 **Q: Does AgySwitch support Intel Macs, Windows, or Linux?**  
 AgySwitch is built specifically for macOS Keychain and currently targets **macOS 14.0+ on Apple Silicon (`arm64`)**.

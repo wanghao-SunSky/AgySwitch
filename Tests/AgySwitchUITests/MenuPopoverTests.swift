@@ -51,7 +51,7 @@ final class MenuPopoverTests: XCTestCase {
         XCTAssertNil(model.feedback)
     }
 
-    func testReturningFromLoginShowsSaveEvenWhenSnapshotIsUnchangedAndErrorsRecover() {
+    @MainActor func testReturningFromLoginShowsSaveEvenWhenSnapshotIsUnchangedAndErrorsRecover() {
         let signedOut = PoolSnapshot()
         let fresh = PoolSnapshot(currentEmail: "new@example.com")
         let model = MenuModel(pool: signedOut)
@@ -73,7 +73,157 @@ final class MenuPopoverTests: XCTestCase {
     }
 
     @MainActor
-    func testHostedPanelKeepsItsSizeThroughRefreshesBusyStatesAndFeedback() {
+    func testQuotaDebouncesAndCachesForFiveMinutesPerAccountAndRefreshClearsCache() async throws {
+        let model = MenuModel()
+        let groups = Self.quotaGroups
+        var requests: [String] = []
+        var now = 100.0
+        var refreshes = 0
+        model.quotaClock = { now }
+        model.loadQuota = { id in
+            requests.append(id)
+            return groups
+        }
+        model.send = { action in
+            guard case .refresh = action else { return XCTFail("Expected refresh") }
+            refreshes += 1
+        }
+
+        model.hover("a", inside: true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(requests, [])
+        XCTAssertNil(model.quotaDisplay)
+        model.hover("b", inside: true)
+        model.hover("a", inside: false)
+        try await waitFor { model.quotaDisplay == .ready(groups) }
+        XCTAssertEqual(requests, ["b"])
+        model.hover("b", inside: false)
+
+        now += 299
+        model.hover("b", inside: true)
+        XCTAssertEqual(model.quotaDisplay, .ready(groups))
+        XCTAssertEqual(requests, ["b"])
+        model.hover("b", inside: false)
+        now += 1
+        model.hover("b", inside: true)
+        XCTAssertNil(model.quotaDisplay)
+        try await waitFor { model.quotaDisplay == .ready(groups) }
+        XCTAssertEqual(requests, ["b", "b"])
+
+        model.hover("a", inside: true)
+        try await waitFor { model.quotaDisplay == .ready(groups) }
+        XCTAssertEqual(requests, ["b", "b", "a"])
+        model.refresh()
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertNil(model.quotaDisplay)
+        model.hover("a", inside: true)
+        XCTAssertNil(model.quotaDisplay)
+        try await waitFor { model.quotaDisplay == .ready(groups) }
+        model.hover("b", inside: true)
+        XCTAssertNil(model.quotaDisplay)
+        try await waitFor { model.quotaDisplay == .ready(groups) }
+        XCTAssertEqual(requests, ["b", "b", "a", "a", "b"])
+    }
+
+    @MainActor
+    func testQuotaCancelsOnRowChangeLeaveCloseAndDisable() async throws {
+        let model = MenuModel()
+        var requests: [String] = []
+        var cancellations: [String] = []
+        model.loadQuota = { id in
+            requests.append(id)
+            do { try await Task.sleep(for: .seconds(20)) }
+            catch { cancellations.append(id) }
+            return Self.quotaGroups
+        }
+        XCTAssertTrue(model.quotaEnabled)
+        model.setPopoverVisible(true)
+        model.hover("debouncing", inside: true)
+        model.hover("debouncing", inside: false)
+        model.hover("a", inside: true)
+        try await waitFor { requests == ["a"] }
+        XCTAssertEqual(model.quotaDisplay, .loading)
+        model.hover("b", inside: true)
+        XCTAssertNil(model.quotaDisplay)
+        try await waitFor { requests == ["a", "b"] && cancellations == ["a"] }
+        model.hover("b", inside: false)
+        try await waitFor { cancellations == ["a", "b"] }
+        XCTAssertNil(model.quotaDisplay)
+
+        model.hover("c", inside: true)
+        try await waitFor { requests.last == "c" }
+        model.setPopoverVisible(false)
+        try await waitFor { cancellations.last == "c" }
+        XCTAssertNil(model.quotaDisplay)
+        XCTAssertNil(model.hoveredAccount)
+
+        model.setPopoverVisible(true)
+        model.hover("d", inside: true)
+        try await waitFor { requests.last == "d" }
+        model.setQuotaEnabled(false)
+        try await waitFor { cancellations.last == "d" }
+        XCTAssertNil(model.quotaDisplay)
+        model.hover("disabled", inside: true)
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertEqual(requests, ["a", "b", "c", "d"])
+        model.hover("disabled", inside: false)
+
+        model.setQuotaEnabled(true)
+        model.hover("e", inside: true)
+        try await waitFor { requests.last == "e" }
+        model.clearHover()
+        try await waitFor { cancellations == requests }
+        XCTAssertNil(model.quotaDisplay)
+    }
+
+    @MainActor
+    func testSwitchInvalidatesQuotaForThePreviousAndNewActiveAccounts() async throws {
+        let a = Account(accountID: "a", alias: "first", email: "one@example.com")
+        let b = Account(accountID: "b", alias: "second", email: "two@example.com")
+        let c = Account(accountID: "c", alias: "third", email: "three@example.com")
+        let registry = Registry(accounts: [a, b, c])
+        let model = MenuModel(pool: PoolSnapshot(registry: registry, currentEmail: a.email))
+        var requests: [String] = []
+        model.loadQuota = { id in
+            requests.append(id)
+            return Self.quotaGroups
+        }
+
+        for account in [a, b, c] {
+            model.hover(account.id, inside: true)
+            try await waitFor { model.quotaDisplay == .ready(Self.quotaGroups) }
+        }
+        model.updatePool(PoolSnapshot(registry: registry, currentEmail: b.email))
+        XCTAssertNil(model.quotaDisplay)
+        model.hover(c.id, inside: true)
+        XCTAssertEqual(model.quotaDisplay, .ready(Self.quotaGroups))
+        for account in [a, b] {
+            model.hover(account.id, inside: true)
+            XCTAssertNil(model.quotaDisplay)
+            try await waitFor { model.quotaDisplay == .ready(Self.quotaGroups) }
+        }
+        XCTAssertEqual(requests, ["a", "b", "c", "a", "b"])
+    }
+
+    @MainActor
+    private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        while !condition(), ProcessInfo.processInfo.systemUptime - start < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for quota state", file: file, line: line)
+    }
+
+    private static let quotaGroups: [UsageQuotaGroup] = ["Gemini Models", "Claude and GPT models"].map { name in
+        UsageQuotaGroup(name: name, buckets: ["5h", "weekly"].map { window in
+            UsageQuotaBucket(id: window, name: window, window: window,
+                             remainingFraction: name == "Gemini Models" ? 0.73 : 1,
+                             reset: name == "Gemini Models" ? Date().addingTimeInterval(7_200) : nil)
+        })
+    }
+
+    @MainActor
+    func testHostedPanelKeepsItsSizeThroughRefreshesBusyStatesAndFeedback() throws {
         _ = NSApplication.shared
         let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 32, height: 32),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -129,10 +279,27 @@ final class MenuPopoverTests: XCTestCase {
             assertStable()
             model.feedback = .switchResult(target: String(repeating: "w", count: 48), changed: true, offersReload: true)
             assertStable()
-            let menuTitles = MoreButton(model: model).makeMenu().items.map(\.title)
-            XCTAssertFalse(menuTitles.contains {
-                $0.localizedCaseInsensitiveContains("quota") || $0.contains("额度") || $0.contains("风控")
-            })
+            let displayLanguage = model.displayLanguage
+            let menu = MoreButton(model: model).makeMenu()
+            let autoReload = menu.indexOfItem(withTitle: displayLanguage[.autoReload])
+            XCTAssertGreaterThan(autoReload, 0)
+            let quotaItem = try XCTUnwrap(menu.item(withTitle: displayLanguage[.quotaOnHover]))
+            XCTAssertEqual(menu.index(of: quotaItem), autoReload - 1)
+            XCTAssertEqual(quotaItem.state, .on)
+
+            for quota in [MenuModel.QuotaDisplay.loading, .ready(Self.quotaGroups), .failed(.signedOut)] {
+                model.quotaDisplay = quota
+                assertStable()
+            }
+            model.clearHover()
+            assertStable()
+            model.setQuotaEnabled(false)
+            let reduced = settledSize(popover, host: host)
+            XCTAssertEqual(reduced.width, compact.width)
+            XCTAssertEqual(reduced.height, compact.height - 48)
+            XCTAssertEqual(MoreButton(model: model).makeMenu().item(withTitle: displayLanguage[.quotaOnHover])?.state, .off)
+            model.setQuotaEnabled(true)
+            assertStable()
 
             model.feedback = nil
             assertStable()
