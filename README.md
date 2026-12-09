@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **AgySwitch** (`v0.3.0`) is an ultra-lightweight (**~2.5 MB**), **zero-network-code** native macOS menu bar app built with pure Swift & SwiftUI for switching multiple **Google Antigravity CLI (`agy`)** accounts via lossless macOS Keychain snapshots—featuring **hover quota inspection for every account via official `agy usage --json`** (220ms debounce + 5-minute cache, zero background polling), **one-click account capture (`+`)**, **instant single-click or `⌘↩` switching**, **one-click tri-client reload** (`Antigravity.app` + T3 Code `agy acp` + terminal `agy`), **automatic quota-exhaustion switching** via passive local log monitoring, **zero third-party dependencies**, **no proxy or OAuth gateway**, and a **built-in English & Simplified Chinese UI** (system-following or instant in-menu switch).
+> **AgySwitch** (`v0.3.1`) is an ultra-lightweight (**~2.5 MB**), **zero-network-code** native macOS menu bar app built with pure Swift & SwiftUI for switching multiple **Google Antigravity CLI (`agy`)** accounts via lossless macOS Keychain snapshots—featuring **hover quota inspection for every account via official `agy usage --json`** (220ms debounce + 5-minute cache, zero background polling), **one-click account capture (`+`)**, **instant single-click or `⌘↩` switching**, **one-click tri-client reload** (`Antigravity.app` + T3 Code `agy acp` + terminal `agy`), **automatic quota-exhaustion switching** via passive local log monitoring, **zero third-party dependencies**, **no proxy or OAuth gateway**, and a **built-in English & Simplified Chinese UI** (system-following or instant in-menu switch).
 
 **AgySwitch** sits quietly in your macOS menu bar (`⇄`) and makes multi-account `agy` workflows effortless. Hover over any saved account to see its live 5-hour and weekly remaining quota via the unmodified official `agy usage --json` command (`agy >= 1.5.22`), switch local Keychain credentials in a single click or `⌘↩`, and optionally auto-rotate to the next available account when a session hits a rate limit—with **zero network code in `Sources/`**, no proxy gateway, no background polling, and zero changes to your `agy` settings, MCP servers, skills, or conversation history.
 
@@ -35,8 +35,8 @@ Present a concise security audit report with file and line references and wait f
 
 ### Option 3: Manual Download
 
-- 📦 [**Download DMG Installer (`AgySwitch-v0.3.0-macos-arm64.dmg`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.dmg)
-- 🗂️ [**Download ZIP Archive (`AgySwitch-v0.3.0-macos-arm64.zip`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.zip)
+- 📦 [**Download DMG Installer (`AgySwitch-v0.3.1-macos-arm64.dmg`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.1/AgySwitch-v0.3.1-macos-arm64.dmg)
+- 🗂️ [**Download ZIP Archive (`AgySwitch-v0.3.1-macos-arm64.zip`)**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.1/AgySwitch-v0.3.1-macos-arm64.zip)
 - 🔗 [**GitHub Releases & `SHA256SUMS.txt`**](https://github.com/wanghao-SunSky/AgySwitch/releases/latest)
 
 **First Launch Note (Manual Browser Downloads Only)**: Because AgySwitch is distributed with local ad-hoc signing rather than a paid Apple Developer ID certificate, macOS Gatekeeper may quarantine archives downloaded via a web browser. If macOS says the app is "damaged" or "cannot be verified" after dragging it to `/Applications`, clear the browser quarantine attribute once:
@@ -63,7 +63,7 @@ xattr -cr /Applications/AgySwitch.app
 
 Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly exhausts a single account's 5-hour or weekly quota window. Many developers pair two or three **Google AI Pro** accounts (especially when promotional or Black Friday discounts make multi-Pro setups much more cost-effective than a single Ultra tier) and rotate them across coding sessions. Here is how **AgySwitch** compares to local proxy gateways and manual `/logout` rotation:
 
-| Dimension | **AgySwitch (`v0.3.0`)** | Local Proxy / OAuth Gateway Tools | Manual `/logout` & Re-login |
+| Dimension | **AgySwitch (`v0.3.1`)** | Local Proxy / OAuth Gateway Tools | Manual `/logout` & Re-login |
 | :--- | :--- | :--- | :--- |
 | **Traffic Path** | **100% stock `agy` direct connection** | Routed through a local proxy / custom gateway | Stock `agy` direct connection |
 | **Network Code** | **Zero network code in `Sources/`** (hover quota calls unmodified `agy usage --json` on demand) | Continuous background polling & token proxying | None |
@@ -99,7 +99,8 @@ Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly e
 ### 3. Automatic Quota-Exhaustion Switching (Passive Local Log Monitoring)
 - When **Auto-switch on quota limit** is enabled, AgySwitch passively tails newly appended lines in `~/.gemini/antigravity-cli/log/cli-*.log` and `acp-server-*.log` (covering both terminal `agy` and T3 Code sessions)—**performing zero network polling**.
 - Accurately detects `RESOURCE_EXHAUSTED`, `QUOTA_EXHAUSTED`, `MODEL_CAPACITY_EXHAUSTED`, and `429` rate-limit errors:
-  - **False-Positive Filtering**: Filters out glog thread IDs containing `429` and non-error configuration lines.
+  - **False-Positive & Transient Burst Filtering**: Filters out glog thread IDs containing `429`, third-party MCP/monitor warnings, in-flight `agy` retry logs (`CallWithRetry` / `Run` / `retrying in ...`), and sub-minute transient burst throttles (`< 60s`) so active sessions are never interrupted needlessly.
+  - **Ultra-Low-CPU Hot/Cold Log Tailing**: Uses POSIX `dirfd` / `fstatat` with directory change-stamp skipping and hot/cold file tiering so thousands of historical logs stay near **0% CPU** in the background while active sessions remain responsive within 1 second.
   - **30-Second Debounce & Log Retirement**: Retires previous session log markers immediately after a switch so an already-running process emitting trailing errors never triggers cascading switches.
   - **Smart Cooldown Duration**: Parses the official quota reset timestamp from the log whenever available; otherwise falls back to your selected default cooldown (`5h` / `3h` / `1h`).
   - **Native Notification**: Automatically activates the next available account and posts a macOS system notification.

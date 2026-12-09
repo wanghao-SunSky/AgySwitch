@@ -8,6 +8,8 @@ struct QuotaEvent: Equatable {
 }
 
 enum QuotaParser {
+    static let minimumResetDuration: Double = 60
+
     // Logs may include arbitrary prompt text and credentials. Only typed event fields leave this parser.
     private static let glog = regex(#"^([IWEF])\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+\s+([^:\]\r\n]+):\d+\]\s*"#)
     private static let signals: [(ExhaustionReason, String)] = [
@@ -24,6 +26,10 @@ enum QuotaParser {
         #"\b(?:retry_model_capacity_exhausted|model[ _-]config(?:uration)?|feature[ _-]flag|loaded\s+config|retry[ _-]policy|example\s+(?:error|status)|expected\s+status|oauth\s+setup\s+failed|dynamic\s+client\s+registration|client\s+registration\s+failed|invalid_client_metadata|mcp\s+server)\b|^(?:user\s+prompt|model\s+output|prompt\s+text|response\s+text)\s*[:=]|^Monitor\s+\S+\s+FINISHED\b"#,
         insensitive: true
     )
+    private static let inFlightRetry = regex(
+        #"\b(?:CallWithRetry|Run):\s*attempt\s+\d+(?:/\d+)?\s+failed\b|\battempt\s+\d+(?:/\d+)?\s+failed\b.*\bretrying\s+in\b|\bretrying\s+in\s+[0-9]+(?:\.[0-9]+)?\s*(?:ns|µs|us|ms|[smh])\b|\bwill\s+retry\b"#,
+        insensitive: true
+    )
     private static let ignoredSource = regex(
         #"^(?:mcp[_a-z0-9-]*|.*_mcp(?:_.*)?|.*plugin.*|runner|browser|web[_a-z0-9-]*|fetch[_a-z0-9-]*|extract_searchable_content|reconcile_summaries|cache)\.go$"#,
         insensitive: true
@@ -37,6 +43,12 @@ enum QuotaParser {
     private static let absolute = regex(#"\b"# + resetField + #"["']?\s*[:=]\s*["']?(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(\.\d+)?([Zz]|[+-]\d{2}:?\d{2})?"#, insensitive: true)
     private static let relative = regex(#"\b"# + relativeField + #"(?:["']?\s*[:=])?\s*["']?((?:[0-9]{1,8}[ \t\r\n\f\x0B]*[dhms][ \t\r\n\f\x0B]*)+)(?![A-Za-z0-9_])"#, insensitive: true)
     private static let durationPart = regex(#"([0-9]{1,8})\s*([dhms])"#, insensitive: true)
+    private static let precisePart = #"([0-9]+(?:\.[0-9]+)?)\s*(ns|µs|us|ms|[dhms])"#
+    private static let preciseDurationPart = regex(precisePart, insensitive: true)
+    private static let preciseRelative = regex(
+        #"\b(?:"# + relativeField + #"|retryDelay|quotaResetDelay)(?:["']?\s*[:=])?\s*["']?((?:"# +
+        precisePart + #"\s*)+)\b"#, insensitive: true
+    )
     private static let resetContinuation = regex(#"^[\s{"']*(?:"# + resetField + "|" + relativeField + #")\b"#, insensitive: true)
     private static let account = regex(#"\b(?:id_token_email|idTokenEmail|account_email|accountEmail)["']?\s*[:=]\s*["']?("# + Validation.emailPattern + ")", insensitive: true)
     private static let authResult = regex(#"\bapplyAuthResult:\s*email=("# + Validation.emailPattern + ")", insensitive: true)
@@ -52,6 +64,8 @@ enum QuotaParser {
             let (body, severity, source) = split(line)
             if severity != nil {
                 ignoringContinuation = isIgnoredEntry(source: source, body: body)
+            } else if first(inFlightRetry, in: body) != nil {
+                ignoringContinuation = true
             }
             guard !ignoringContinuation, first(nonError, in: body) == nil,
                   let matched = first(signal, in: body), let range = Range(matched.range, in: body) else {
@@ -71,8 +85,13 @@ enum QuotaParser {
             if reason == .http429, severity == "W" || severity == "I", first(googleQuotaContext, in: context) == nil {
                 continue
             }
+            let parsedReset = resetAt(in: context, now: now)
+            if isTransientReset(in: context, resetAt: parsedReset, now: now) {
+                ignoringContinuation = true
+                continue
+            }
             let email = first(account, in: context).flatMap { capture($0, at: 1, in: context)?.lowercased() } ?? owner
-            return QuotaEvent(reason: reason, resetAt: resetAt(in: context, now: now), email: email)
+            return QuotaEvent(reason: reason, resetAt: parsedReset, email: email)
         }
         return nil
     }
@@ -126,9 +145,27 @@ enum QuotaParser {
         return nil
     }
 
+    static func isTransientReset(in text: String, resetAt: Double?, now: Double) -> Bool {
+        if let resetAt { return resetAt - now < minimumResetDuration }
+
+        let unitSeconds: [String: Double] = [
+            "d": 86_400, "h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9
+        ]
+        for match in preciseRelative.matches(in: text, range: fullRange(text)) {
+            guard let duration = capture(match, at: 1, in: text) else { continue }
+            let total = preciseDurationPart.matches(in: duration, range: fullRange(duration)).reduce(0.0) { total, part in
+                let number = capture(part, at: 1, in: duration).flatMap(Double.init) ?? 0
+                let unit = capture(part, at: 2, in: duration)?.lowercased() ?? ""
+                return total + number * (unitSeconds[unit] ?? 0)
+            }
+            if total > 0, total < minimumResetDuration { return true }
+        }
+        return false
+    }
+
     private static func isIgnoredEntry(source: String?, body: String) -> Bool {
         if let source, first(ignoredSource, in: source) != nil { return true }
-        return first(nonError, in: body) != nil
+        return first(nonError, in: body) != nil || first(inFlightRetry, in: body) != nil
     }
 
     private static func split(_ line: String) -> (String, String?, String?) {
@@ -158,6 +195,39 @@ final class LogTail {
         let inode: ino_t
         let birthSeconds: Int
         let birthNanoseconds: Int
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            birthSeconds = info.st_birthtimespec.tv_sec
+            birthNanoseconds = info.st_birthtimespec.tv_nsec
+        }
+    }
+
+    private struct DirStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+        let size: off_t
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            changedSeconds = info.st_ctimespec.tv_sec
+            changedNanoseconds = info.st_ctimespec.tv_nsec
+            size = info.st_size
+        }
+    }
+
+    private struct TrackedEntry {
+        let cName: [CChar]
+        var id: FileID
+        var hotUntil: Double
     }
 
     private struct Cursor {
@@ -167,6 +237,7 @@ final class LogTail {
         var discarding = false
         var ignoringContinuation = false
         var needsHeaderOwner = false
+        var needsDiscardCheck = false
         var pending: QuotaEvent?
         var retired = false
 
@@ -177,9 +248,15 @@ final class LogTail {
                 discarding = false
                 ignoringContinuation = false
                 needsHeaderOwner = false
+                needsDiscardCheck = false
                 pending = nil
             }
             guard size > offset else { return [] }
+            if needsDiscardCheck {
+                var last: UInt8 = 0
+                discarding = pread(fd, &last, 1, offset - 1) != 1 || last != 10
+                needsDiscardCheck = false
+            }
             var buffer = [UInt8](repeating: 0, count: 256 * 1024)
             let count = pread(fd, &buffer, buffer.count, offset)
             guard count >= 0 else { throw LogTail.unreadable }
@@ -205,53 +282,153 @@ final class LogTail {
     }
 
     let directory: URL
+    private let directoryPath: String
+    private let monotonic: () -> Double
+    private let hotWindow: Double
+    private let coldSweepInterval: Double
     private var cursors: [FileID: Cursor] = [:]
+    private var entries: [String: TrackedEntry] = [:]
+    private var lastDirStamp: DirStamp?
+    private var nextColdSweep = -Double.infinity
     static let unreadable = AppError.watchUnreadable
 
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL, monotonic: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
+         hotWindow: Double = 900, coldSweepInterval: Double = 30) {
+        self.directory = directory
+        directoryPath = directory.path
+        self.monotonic = monotonic
+        self.hotWindow = hotWindow
+        self.coldSweepInterval = coldSweepInterval
+    }
 
     func start(owner: String?) throws {
-        try forEachFile { id, fd, size in
-            var cursor = Cursor(owner: owner, offset: size, needsHeaderOwner: size > 0)
-            if size > 0 {
-                var last: UInt8 = 0
-                cursor.discarding = pread(fd, &last, 1, size - 1) != 1 || last != 10
+        entries.removeAll()
+        cursors.removeAll()
+        lastDirStamp = nil
+        let mono = monotonic()
+        nextColdSweep = mono + coldSweepInterval
+        let recentSince = time(nil) - Int(hotWindow)
+        try withLogDirectory { stream, dfd, stamp in
+            var times: [(name: String, seconds: Int, nanoseconds: Int)] = []
+            entries = try scanEntries(in: stream, dfd: dfd, hotUntil: -.infinity, recheckExisting: true) { name, id, info in
+                let size = info.st_size
+                cursors[id] = Cursor(owner: owner, offset: size, needsHeaderOwner: size > 0, needsDiscardCheck: size > 0)
+                times.append((name, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec))
             }
-            cursors[id] = cursor
+            let newest = times.sorted {
+                let lhs = ($0.seconds, $0.nanoseconds)
+                let rhs = ($1.seconds, $1.nanoseconds)
+                return lhs == rhs ? $0.name < $1.name : lhs > rhs
+            }
+            for (index, file) in newest.enumerated() where index < 16 || file.seconds >= recentSince {
+                entries[file.name]?.hotUntil = mono + hotWindow
+            }
+            lastDirStamp = stamp
         }
     }
 
     func poll(owner: () throws -> String?, now: Double, detect: Bool) throws -> [QuotaEvent] {
-        var visible: Set<FileID> = []
+        let dfd = open(directoryPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard dfd >= 0 else {
+            guard errno == ENOENT else { throw Self.unreadable }
+            lastDirStamp = nil
+            entries.removeAll()
+            cursors.removeAll()
+            return []
+        }
+        defer { close(dfd) }
+        let currentStamp = try Self.directoryStamp(dfd)
+        let mono = monotonic()
+        let dirChanged = lastDirStamp != currentStamp
+        let doColdSweep = mono >= nextColdSweep
+        let hotUntil = mono + hotWindow
+
         var newOwner: String?
         var didReadOwner = false
-        var events: [QuotaEvent] = []
-        try forEachFile { id, fd, size in
-            guard visible.insert(id).inserted else { return }
-            if cursors[id] == nil {
-                if !didReadOwner {
-                    newOwner = try owner()
-                    didReadOwner = true
-                }
-                cursors[id] = Cursor(owner: newOwner)
+        func register(_ id: FileID) throws {
+            guard cursors[id] == nil else { return }
+            if !didReadOwner {
+                newOwner = try owner()
+                didReadOwner = true
             }
-            guard var cursor = cursors[id], !cursor.retired else { return }
-            let lines = try cursor.read(fd: fd, size: size)
-            if !lines.isEmpty {
-                if cursor.needsHeaderOwner {
-                    cursor.needsHeaderOwner = false
-                    if let headerEmail = Self.readHeaderAuthEmail(fd: fd, limit: min(size, 64 * 1024)) {
-                        cursor.owner = headerEmail
-                    }
+            cursors[id] = Cursor(owner: newOwner)
+        }
+
+        if dirChanged || doColdSweep {
+            // Enumerate the same directory inode even if its path is replaced during this poll.
+            let scanFD = fcntl(dfd, F_DUPFD_CLOEXEC, 0)
+            guard scanFD >= 0 else { throw Self.unreadable }
+            guard let stream = fdopendir(scanFD) else {
+                close(scanFD)
+                throw Self.unreadable
+            }
+            defer { closedir(stream) }
+            entries = try scanEntries(in: stream, dfd: dfd, hotUntil: hotUntil, recheckExisting: dirChanged) { _, id, _ in
+                try register(id)
+            }
+            pruneCursors()
+            lastDirStamp = currentStamp
+            if doColdSweep { nextColdSweep = mono + coldSweepInterval }
+        }
+
+        let candidates = entries.compactMap { name, entry -> String? in
+            guard doColdSweep || entry.hotUntil >= mono || cursors[entry.id]?.pending != nil,
+                  cursors[entry.id]?.retired == false else { return nil }
+            return name
+        }.sorted()
+        var visible: Set<FileID> = []
+        var replacedEntry = false
+        defer { if replacedEntry { pruneCursors() } }
+        var events: [QuotaEvent] = []
+        for name in candidates {
+            guard let entry = entries[name], let info = Self.fileInfo(dfd, entry.cName) else { continue }
+            let id = FileID(info)
+            if id != entry.id {
+                try register(id)
+                entries[name] = TrackedEntry(cName: entry.cName, id: id, hotUntil: hotUntil)
+                replacedEntry = true
+            }
+            guard visible.insert(id).inserted, var cursor = cursors[id], !cursor.retired else { continue }
+            let lines: [String]
+            if info.st_size == cursor.offset {
+                guard cursor.pending != nil else { continue }
+                lines = []
+            } else {
+                entries[name]?.hotUntil = hotUntil
+                let fd = openat(dfd, entry.cName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else {
+                    visible.remove(id)
+                    continue
                 }
-                if let lineEmail = QuotaParser.authEmail(in: lines) {
-                    cursor.owner = lineEmail
+                defer { close(fd) }
+                var fdInfo = stat()
+                guard fstat(fd, &fdInfo) == 0, fdInfo.st_mode & S_IFMT == S_IFREG, FileID(fdInfo) == id else {
+                    visible.remove(id)
+                    continue
+                }
+                lines = try cursor.read(fd: fd, size: fdInfo.st_size)
+                if !lines.isEmpty {
+                    if cursor.needsHeaderOwner {
+                        cursor.needsHeaderOwner = false
+                        if let headerEmail = Self.readHeaderAuthEmail(fd: fd, limit: min(fdInfo.st_size, 64 * 1024)) {
+                            cursor.owner = headerEmail
+                        }
+                    }
+                    if let lineEmail = QuotaParser.authEmail(in: lines) {
+                        cursor.owner = lineEmail
+                    }
                 }
             }
             if var pending = cursor.pending {
                 if detect {
-                    pending.resetAt = QuotaParser.resetAt(in: QuotaParser.continuation(lines.prefix(6)).joined(separator: "\n"), now: now)
-                    events.append(pending)
+                    let continuationText = QuotaParser.continuation(lines.prefix(6)).joined(separator: "\n")
+                    let parsedReset = QuotaParser.resetAt(in: continuationText, now: now)
+                    if QuotaParser.isTransientReset(in: continuationText, resetAt: parsedReset, now: now) {
+                        cursor.ignoringContinuation = true
+                    } else {
+                        pending.resetAt = parsedReset
+                        events.append(pending)
+                    }
                 }
                 cursor.pending = nil
             }
@@ -262,7 +439,6 @@ final class LogTail {
             }
             cursors[id] = cursor
         }
-        cursors = cursors.filter { visible.contains($0.key) }
         return events
     }
 
@@ -278,25 +454,79 @@ final class LogTail {
     func retireExisting() {
         for key in Array(cursors.keys) { cursors[key] = Cursor(owner: nil, retired: true) }
         // A file can appear between the last poll and the switch.
-        try? forEachFile { id, _, _ in cursors[id] = Cursor(owner: nil, retired: true) }
+        try? withLogDirectory { stream, dfd, stamp in
+            entries = try scanEntries(in: stream, dfd: dfd, hotUntil: -.infinity, recheckExisting: true) { _, id, _ in
+                cursors[id] = Cursor(owner: nil, retired: true)
+            }
+            pruneCursors()
+            lastDirStamp = stamp
+        }
     }
 
-    private func forEachFile(_ body: (FileID, Int32, off_t) throws -> Void) throws {
-        let files: [String]
-        do { files = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() }
-        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
-            return // agy may not have created the log directory yet.
-        } catch { throw Self.unreadable }
-        for name in files where name.hasSuffix(".log") && (name.hasPrefix("cli-") || name.hasPrefix("acp-server-")) {
-            let fd = open(directory.appendingPathComponent(name).path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else { continue }
-            defer { close(fd) }
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
-            let id = FileID(device: info.st_dev, inode: info.st_ino, birthSeconds: info.st_birthtimespec.tv_sec,
-                            birthNanoseconds: info.st_birthtimespec.tv_nsec)
-            try body(id, fd, info.st_size)
+    private func withLogDirectory(_ body: (UnsafeMutablePointer<DIR>, Int32, DirStamp) throws -> Void) throws {
+        guard let stream = opendir(directoryPath) else {
+            if errno == ENOENT { return }
+            throw Self.unreadable
         }
+        defer { closedir(stream) }
+        let dfd = dirfd(stream)
+        try body(stream, dfd, Self.directoryStamp(dfd))
+    }
+
+    private static func directoryStamp(_ dfd: Int32) throws -> DirStamp {
+        var info = stat()
+        guard fstat(dfd, &info) == 0 else { throw Self.unreadable }
+        return DirStamp(info)
+    }
+
+    private func scanEntries(in stream: UnsafeMutablePointer<DIR>, dfd: Int32, hotUntil: Double, recheckExisting: Bool,
+                             observe: (String, FileID, stat) throws -> Void) throws -> [String: TrackedEntry] {
+        var scanned: [String: TrackedEntry] = [:]
+        while true {
+            errno = 0
+            guard let record = readdir(stream) else {
+                guard errno == 0 else { throw Self.unreadable }
+                return scanned
+            }
+            let length = Int(record.pointee.d_namlen)
+            try withUnsafeBytes(of: &record.pointee.d_name) { bytes in
+                guard Self.isLogName(bytes, length: length), let base = bytes.bindMemory(to: CChar.self).baseAddress,
+                      let name = String(validatingCString: base) else { return }
+                let existing = entries[name]
+                if let existing, !recheckExisting {
+                    scanned[name] = existing
+                    return
+                }
+                let cName = existing?.cName ?? Array(UnsafeBufferPointer(start: base, count: length + 1))
+                guard let info = Self.fileInfo(dfd, cName) else { return }
+                let id = FileID(info)
+                try observe(name, id, info)
+                scanned[name] = existing?.id == id ? existing : TrackedEntry(cName: cName, id: id, hotUntil: hotUntil)
+            }
+        }
+    }
+
+    private static func isLogName(_ bytes: UnsafeRawBufferPointer, length: Int) -> Bool {
+        let cli: StaticString = "cli-"
+        let acp: StaticString = "acp-server-"
+        let suffix: StaticString = ".log"
+        guard length >= cli.utf8CodeUnitCount + suffix.utf8CodeUnitCount, length < bytes.count,
+              let base = bytes.baseAddress else { return false }
+        let suffixStart = length - suffix.utf8CodeUnitCount
+        guard memcmp(base + suffixStart, suffix.utf8Start, suffix.utf8CodeUnitCount) == 0 else { return false }
+        return memcmp(base, cli.utf8Start, cli.utf8CodeUnitCount) == 0
+            || (suffixStart >= acp.utf8CodeUnitCount && memcmp(base, acp.utf8Start, acp.utf8CodeUnitCount) == 0)
+    }
+
+    private static func fileInfo(_ dfd: Int32, _ cName: [CChar]) -> stat? {
+        var info = stat()
+        guard fstatat(dfd, cName, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return info
+    }
+
+    private func pruneCursors() {
+        let referenced = Set(entries.values.map(\.id))
+        cursors = cursors.filter { referenced.contains($0.key) }
     }
 }
 
@@ -315,7 +545,7 @@ public final class AutoSwitchWatcher {
         self.clock = clock
         self.monotonic = monotonic
         self.debounce = debounce
-        tail = LogTail(directory: directory)
+        tail = LogTail(directory: directory, monotonic: monotonic)
         try tail.start(owner: pool.currentEmail())
     }
 
@@ -324,6 +554,7 @@ public final class AutoSwitchWatcher {
         let events = try tail.poll(owner: pool.currentEmail, now: now, detect: monotonic() >= nextAttempt)
         for event in events {
             guard let email = event.email, monotonic() >= nextAttempt else { continue }
+            if let resetAt = event.resetAt, resetAt - now < QuotaParser.minimumResetDuration { continue }
             do {
                 let until = event.resetAt ?? now + cooldown
                 guard let result = try pool.onQuota(email: email, until: until, reason: event.reason) else { continue }

@@ -56,6 +56,141 @@ final class WatcherTests: XCTestCase {
         XCTAssertNil(QuotaParser.resetAt(in: "resetTime=2025-02-31T02:00:00Z", now: 0))
     }
 
+    func testInFlightRetriesDoNotEmitEventsOrRotate() throws {
+        let retries = [
+            "I1209 07:42:00.682592    1483 retry.go:64] CallWithRetry: attempt 1 failed (transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. Your quota will reset after 2s.: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2s.), retrying in 2.317823092s",
+            "I1209 07:43:20.549170    1954 retry.go:64] CallWithRetry: attempt 1 failed (transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. Your quota will reset after 3s.: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 3s.), retrying in 3.72992175s",
+            "I1209 07:44:00.000000 1483 run.go:308] Run: attempt 1/3 failed: MODEL_CAPACITY_EXHAUSTED, retrying in 4s",
+            "I1209 07:44:01.000000 1483 machine_generate.go:596] attempt 2/3 failed: RESOURCE_EXHAUSTED, retrying in 4s",
+            "I1209 07:44:02.000000 1483 machine_generate.go:596] error: RESOURCE_EXHAUSTED, retrying in 4s",
+            "I1209 07:44:03.000000 1483 run.go:308] Run: attempt 2/3 failed: MODEL_CAPACITY_EXHAUSTED",
+            "error: RESOURCE_EXHAUSTED, will retry"
+        ]
+        try scenario { logs, clock, keychain, pool, _ in
+            let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                monotonic: { clock.uptime })
+            for (index, retry) in retries.enumerated() {
+                let log = logs.appendingPathComponent("acp-server-retry-\(index).log")
+                let continuation = #"  "reason": "QUOTA_EXHAUSTED""#
+                XCTAssertNil(QuotaParser.event(in: [retry, continuation], now: clock.now, owner: "one@example.com"),
+                             retry)
+                try put(retry + "\n", at: log)
+                XCTAssertNil(try watcher.poll(cooldown: 18_000), retry)
+                try put(continuation + "\n", at: log, append: true)
+                XCTAssertNil(try watcher.poll(cooldown: 18_000), retry)
+            }
+            XCTAssertNil(try watcher.poll(cooldown: 18_000))
+            XCTAssertEqual(keychain.activeWrites, 0)
+            XCTAssertTrue(try pool.snapshot().registry.accounts.allSatisfy { $0.cooldownUntil == nil })
+        }
+    }
+
+    func testTransientTerminalErrorsDoNotEmitEventsOrRotate() throws {
+        let resets = [
+            "Your quota will reset after 2s.", "Resets in 30s.", "retry after 2.5s", "retry after 250ms",
+            "resets in 500ms", "reset after 2.5s", "retry after 15.5s",
+            #""retryDelay": "2.3s""#, #""quotaResetDelay": "3.5s""#,
+            #""quotaResetDelay": "59s500ms""#, "retry_after=59.999s"
+        ]
+        try scenario { logs, clock, keychain, pool, _ in
+            let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                monotonic: { clock.uptime })
+            let log = logs.appendingPathComponent("acp-server-transient.log")
+            for reset in resets {
+                let line = "E1209 07:45:00.000000 1483 client.go:25] error: RESOURCE_EXHAUSTED. \(reset)"
+                XCTAssertNil(QuotaParser.event(in: [line], now: clock.now, owner: "one@example.com"), reset)
+                try put(line + "\n", at: log, append: FileManager.default.fileExists(atPath: log.path))
+                XCTAssertNil(try watcher.poll(cooldown: 18_000), reset)
+                XCTAssertNil(try watcher.poll(cooldown: 18_000), reset)
+            }
+            XCTAssertEqual(keychain.activeWrites, 0)
+            XCTAssertTrue(try pool.snapshot().registry.accounts.allSatisfy { $0.cooldownUntil == nil })
+        }
+    }
+
+    func testTransientJSONSuppressesLateQuotaReasonAcrossPolls() throws {
+        let header = "E1209 07:46:00.000000 1483 generate_image.go:171] error generating image: HTTP 429 {"
+        let metadata = [
+            #"  "quotaResetDelay": "3.5s","#,
+            #"  "retryDelay": "2.3s","#,
+            #"  "details": ["#,
+            "    {",
+            #"      "domain": "cloudcode-pa.googleapis.com","#,
+            #"      "metadata": {},"#
+        ]
+        let reason = [#"      "reason": "QUOTA_EXHAUSTED""#, "    }", "  ]", "}"]
+        XCTAssertNil(QuotaParser.event(in: [header] + metadata + reason, now: 0, owner: "one@example.com"))
+
+        for splitAcrossPolls in [false, true] {
+            try scenario { logs, clock, keychain, pool, accounts in
+                let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                    monotonic: { clock.uptime })
+                let log = logs.appendingPathComponent("acp-server-transient-json.log")
+                if splitAcrossPolls {
+                    try put(header + "\n", at: log)
+                    XCTAssertNil(try watcher.poll(cooldown: 18_000))
+                    try put((metadata + reason).joined(separator: "\n") + "\n", at: log, append: true)
+                } else {
+                    try put(([header] + metadata + reason).joined(separator: "\n") + "\n", at: log)
+                }
+                XCTAssertNil(try watcher.poll(cooldown: 18_000))
+                try put(reason.joined(separator: "\n") + "\n", at: log, append: true)
+                XCTAssertNil(try watcher.poll(cooldown: 18_000))
+                XCTAssertNil(try watcher.poll(cooldown: 18_000))
+                XCTAssertEqual(keychain.activeWrites, 0)
+                XCTAssertTrue(try pool.snapshot().registry.accounts.allSatisfy { $0.cooldownUntil == nil })
+
+                try put("E1209 07:46:01.000000 1483 client.go:25] error: RESOURCE_EXHAUSTED. Resets in 1m0s.\n",
+                        at: log, append: true)
+                XCTAssertEqual(try watcher.poll(cooldown: 18_000)?.target, accounts[1].alias)
+                XCTAssertEqual(try pool.snapshot().registry.accounts[0].cooldownUntil, clock.now + 60)
+            }
+        }
+    }
+
+    func testTerminalQuotaErrorsRotateAtOrAboveMinimumOrUseDefaultCooldown() throws {
+        let longDelays = [
+            #"    "quotaResetDelay": "4h58m0.51938694s","#,
+            #"    "retryDelay": "17880.519386940s""#
+        ]
+        for delay in longDelays + [#""retryDelay": "60.0s""#, "retry after 0ms", "RESOURCE_EXHAUSTED"] {
+            XCTAssertFalse(QuotaParser.isTransientReset(in: delay, resetAt: nil, now: 0), delay)
+        }
+
+        let terminal = "E1209 07:47:00.000000 1483 client.go:25] error: RESOURCE_EXHAUSTED"
+        let image = [
+            "E1209 07:47:00.000000 1483 generate_image.go:171] error generating image: HTTP 429 {",
+            #"  "message": "Individual quota reached. Resets in 4h58m0s.","#,
+            #"  "metadata": {"#
+        ] + longDelays + ["  }", "}"]
+        let samples: [([String], Double?)] = [
+            ([terminal + ". Resets in 1m0s."], 60),
+            ([terminal + ". Resets in 7m54s."], 474),
+            (image, 17_880),
+            ([image[0]] + longDelays + ["}"], nil),
+            (["E1209 07:47:00.000000 1483 retry.go:64] error: RESOURCE_EXHAUSTED. Resets in 45m."], 2700),
+            ([terminal], nil)
+        ]
+        for (lines, duration) in samples {
+            try scenario { logs, clock, keychain, pool, accounts in
+                let event = try XCTUnwrap(QuotaParser.event(in: lines, now: clock.now, owner: "one@example.com"))
+                XCTAssertEqual(event.resetAt, duration.map { clock.now + $0 })
+                let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                    monotonic: { clock.uptime })
+                try put(lines.joined(separator: "\n") + "\n", at: logs.appendingPathComponent("acp-server-quota.log"))
+                var outcome = try watcher.poll(cooldown: 18_000)
+                if duration == nil {
+                    XCTAssertNil(outcome)
+                    clock.advance(1)
+                    outcome = try watcher.poll(cooldown: 18_000)
+                }
+                XCTAssertEqual(outcome?.target, accounts[1].alias)
+                XCTAssertEqual(try pool.snapshot().registry.accounts[0].cooldownUntil, clock.now + (duration ?? 18_000))
+                XCTAssertEqual(keychain.activeWrites, 1)
+            }
+        }
+    }
+
     func testThirdPartyMcpOAuthAndSafetyMonitorLogsDoNotTriggerCooldown() throws {
         let nonQuotaSamples: [[String]] = [
             // Exact real log line from cli-20261127_205259.log:L116 that falsely triggered a 5h cooldown
@@ -264,6 +399,93 @@ final class WatcherTests: XCTestCase {
             XCTAssertNil(try watcher.poll(cooldown: 3600))
             try put("CE_EXHAUSTED retry after 5h\n", at: log, append: true)
             XCTAssertEqual(try watcher.poll(cooldown: 3600)?.target, "two")
+        }
+    }
+
+    func testColdFileIsReadOnSweepAndPromotedForOrdinaryPolls() throws {
+        for quotaBeforeSweep in [true, false] {
+            try scenario { logs, clock, keychain, pool, accounts in
+                let log = logs.appendingPathComponent("cli-cold.log")
+                try put("request completed\n", at: log)
+                let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                    monotonic: { clock.uptime })
+                clock.advance(901)
+                XCTAssertNil(try watcher.poll(cooldown: 3600))
+
+                let quota = "request failed: RESOURCE_EXHAUSTED retry after 2h\n"
+                try put(quotaBeforeSweep ? quota : "another request completed\n", at: log, append: true)
+                clock.advance(1)
+                XCTAssertNil(try watcher.poll(cooldown: 3600))
+                XCTAssertEqual(keychain.activeWrites, 0)
+
+                clock.advance(29)
+                var outcome = try watcher.poll(cooldown: 3600)
+                if !quotaBeforeSweep {
+                    XCTAssertNil(outcome)
+                    try put(quota, at: log, append: true)
+                    clock.advance(1)
+                    outcome = try watcher.poll(cooldown: 3600)
+                }
+                XCTAssertEqual(outcome?.target, accounts[1].alias)
+                XCTAssertEqual(try pool.snapshot().registry.accounts[0].cooldownUntil, clock.now + 7200)
+                XCTAssertEqual(keychain.activeWrites, 1)
+            }
+        }
+    }
+
+    func testStartupPartialLineIsDiscardedBeforeReadingNewQuotaEvent() throws {
+        try scenario { logs, clock, keychain, pool, accounts in
+            let log = logs.appendingPathComponent("cli-startup-partial.log")
+            try put("request failed:", at: log)
+            let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                monotonic: { clock.uptime })
+            try put(" RESOURCE_EXHAUSTED retry after 5h\nrequest failed: RESOURCE_EXHAUSTED retry after 2h\n",
+                    at: log, append: true)
+            XCTAssertEqual(try watcher.poll(cooldown: 3600)?.target, accounts[1].alias)
+            XCTAssertEqual(try pool.snapshot().registry.accounts[0].cooldownUntil, clock.now + 7200)
+            XCTAssertEqual(keychain.activeWrites, 1)
+        }
+    }
+
+    func testRecreatedLogWithRetiredNameIsReadBeforeColdSweep() throws {
+        try scenario { logs, clock, keychain, pool, accounts in
+            let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, debounce: 0, clock: { clock.now },
+                                                monotonic: { clock.uptime })
+            let log = logs.appendingPathComponent("cli-recreated.log")
+            try put("request completed\n", at: log)
+            let retiredFile = try FileHandle(forReadingFrom: log)
+            defer { try? retiredFile.close() }
+            watcher.didSwitchManually()
+
+            let quota = "request failed: RESOURCE_EXHAUSTED retry after 2h\n"
+            try put(quota, at: log, append: true)
+            XCTAssertNil(try watcher.poll(cooldown: 3600))
+            XCTAssertEqual(keychain.activeWrites, 0)
+
+            try FileManager.default.removeItem(at: log)
+            try put(quota, at: log)
+            clock.advance(1)
+            XCTAssertEqual(try watcher.poll(cooldown: 3600)?.target, accounts[1].alias)
+            XCTAssertEqual(try pool.snapshot().registry.accounts[0].cooldownUntil, clock.now + 7200)
+            XCTAssertEqual(keychain.activeWrites, 1)
+        }
+    }
+
+    func testSymlinkToQuotaLogIsIgnoredOnDiscoveryAndColdSweep() throws {
+        try scenario { logs, clock, keychain, pool, _ in
+            let target = logs.appendingPathComponent("unwatched.log")
+            let link = logs.appendingPathComponent("cli-symlink.log")
+            let quota = "request failed: RESOURCE_EXHAUSTED retry after 2h\n"
+            try put(quota, at: target)
+            let watcher = try AutoSwitchWatcher(pool: pool, directory: logs, clock: { clock.now },
+                                                monotonic: { clock.uptime })
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            XCTAssertNil(try watcher.poll(cooldown: 3600))
+            try put(quota, at: target, append: true)
+            clock.advance(30)
+            XCTAssertNil(try watcher.poll(cooldown: 3600))
+            XCTAssertEqual(keychain.activeWrites, 0)
+            XCTAssertTrue(try pool.snapshot().registry.accounts.allSatisfy { $0.cooldownUntil == nil })
         }
     }
 

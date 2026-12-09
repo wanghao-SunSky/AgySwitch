@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> **AgySwitch**（`v0.3.0`）是一款专为 **Google Antigravity CLI（`agy`）** 打造的超轻量（**~2.5 MB**）、**零网络请求代码**的 **macOS 原生菜单栏多账号切换工具**——100% 纯 Swift & SwiftUI 构建，**零第三方依赖**、**不做本地反代或 OAuth 网关**，基于 macOS Keychain 无损快照秒切账号，支持**基于官方 `agy usage --json` 的全账号悬停查额度**（220ms 防抖 + 5 分钟缓存、零后台轮询）、**顶栏 `+` 一键录入新号**、**单击或 `⌘↩` 秒切**、**三端一键联动重载（Antigravity 桌面版 + T3 Code `agy acp` 后端 + 终端 `agy`）**、**纯本地被动日志监听的额度耗尽自动切号**，并内置**简体中文与英文双语界面**（默认跟随系统或菜单内实时切换）。
+> **AgySwitch**（`v0.3.1`）是一款专为 **Google Antigravity CLI（`agy`）** 打造的超轻量（**~2.5 MB**）、**零网络请求代码**的 **macOS 原生菜单栏多账号切换工具**——100% 纯 Swift & SwiftUI 构建，**零第三方依赖**、**不做本地反代或 OAuth 网关**，基于 macOS Keychain 无损快照秒切账号，支持**基于官方 `agy usage --json` 的全账号悬停查额度**（220ms 防抖 + 5 分钟缓存、零后台轮询）、**顶栏 `+` 一键录入新号**、**单击或 `⌘↩` 秒切**、**三端一键联动重载（Antigravity 桌面版 + T3 Code `agy acp` 后端 + 终端 `agy`）**、**纯本地被动日志监听的额度耗尽自动切号**，并内置**简体中文与英文双语界面**（默认跟随系统或菜单内实时切换）。
 
 **AgySwitch** 常驻 macOS 顶部菜单栏（`⇄`），专为高频使用 `agy` 的开发者设计。鼠标悬停任意已保存账号即可通过官方原版 `agy usage --json`（需 `agy >= 1.5.22`）查看 5 小时与周剩余额度及重置倒计时，单击或 `⌘↩` 无损切换本地 Keychain 登录态，并可选在额度耗尽时自动轮换下一个可用账号——**`Sources/` 全仓零 `URLSession` 网络代码**，不代理任何对话流量、不做后台轮询，也不修改 `agy` 的任何业务配置、MCP、Skills 或对话历史。
 
@@ -35,8 +35,8 @@ curl -fsSL https://raw.githubusercontent.com/wanghao-SunSky/AgySwitch/main/scrip
 
 ### 方式三：手动下载安装包
 
-- 📦 [**下载 DMG 安装包（`AgySwitch-v0.3.0-macos-arm64.dmg`）**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.dmg)
-- 🗂️ [**下载 ZIP 压缩包（`AgySwitch-v0.3.0-macos-arm64.zip`）**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.0/AgySwitch-v0.3.0-macos-arm64.zip)
+- 📦 [**下载 DMG 安装包（`AgySwitch-v0.3.1-macos-arm64.dmg`）**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.1/AgySwitch-v0.3.1-macos-arm64.dmg)
+- 🗂️ [**下载 ZIP 压缩包（`AgySwitch-v0.3.1-macos-arm64.zip`）**](https://github.com/wanghao-SunSky/AgySwitch/releases/download/v0.3.1/AgySwitch-v0.3.1-macos-arm64.zip)
 - 🔗 [**Releases 页面（含 `SHA256SUMS.txt` 校验值）**](https://github.com/wanghao-SunSky/AgySwitch/releases/latest)
 
 **手动下载首次打开说明**：因未购买 Apple 付费开发者证书、采用本地 ad-hoc 签名，通过浏览器手动下载后拖入 `/Applications` 打开时，若 macOS 提示「已损坏」或「无法验证开发者」，运行一行命令移除浏览器隔离属性即可：
@@ -63,7 +63,7 @@ xattr -cr /Applications/AgySwitch.app
 
 重度使用 Google Antigravity CLI（`agy`）的高阶模型时，单个账号的 5 小时或周配额窗口往往很快见底。不少开发者会趁黑五或促销活动备两三个 **Google AI Pro** 账号轮换使用，用远低于单买 Ultra 的成本获得接近 Ultra 的可用额度上限。**AgySwitch** 与常见切号方案的核心区别如下：
 
-| 对比维度 | **AgySwitch（`v0.3.0`）** | 本地反代 / OAuth 网关类工具 | 官方手动 `/logout` 重登 |
+| 对比维度 | **AgySwitch（`v0.3.1`）** | 本地反代 / OAuth 网关类工具 | 官方手动 `/logout` 重登 |
 | :--- | :--- | :--- | :--- |
 | **对话流量链路** | **100% 官方原版 `agy` 直连** | 第三方网关代理转发 | 官方原版 `agy` 直连 |
 | **网络请求代码** | **`Sources/` 零网络代码**（查额按需调官方 `agy usage --json`） | 持续后台轮询 + 代理转发对话请求 | 无 |
@@ -99,7 +99,8 @@ xattr -cr /Applications/AgySwitch.app
 ### 3. 额度耗尽自动切换（纯本地被动日志监听）
 - 开启底部「额度耗尽自动切换」开关后，AgySwitch 仅在本地被动追踪 `~/.gemini/antigravity-cli/log/` 下的 `cli-*.log` 与 `acp-server-*.log` 新增日志（同时覆盖终端 `agy` 与 T3 Code 会话），**日志监听器本身不发任何网络请求**。
 - 精准识别 `RESOURCE_EXHAUSTED`、`QUOTA_EXHAUSTED`、`MODEL_CAPACITY_EXHAUSTED` 及 `429` 限流错误：
-  - **误报过滤**：内置 glog 线程号 `429` 与普通配置项误报过滤；
+  - **误报与瞬时抖动过滤**：内置 glog 线程号 `429`、第三方 MCP / 安全监视器告警、`agy` 在途重试日志（`CallWithRetry` / `Run` / `retrying in ...`）及 `< 60s` 瞬时突发限流过滤，避免误杀正在进行的对话；
+  - **超低占用热/冷分级监听**：采用 POSIX `dirfd` / `fstatat`、目录变更戳跳过与热/冷文件分级扫描，即便日志目录累积数千个历史文件，后台 CPU 占用仍接近 **0%**，同时对活跃会话保持秒级响应；
   - **30 秒防抖与旧日志退役**：切号后立即退役旧会话日志，防止仍在运行中的旧进程继续输出报错导致连续误切；
   - **智能冷却计时**：优先从报错日志中解析官方配额重置时间；若日志未携带重置时刻，则按面板设定的 `5h / 3h / 1h` 默认冷却时长标记当前账号；
   - **系统通知提醒**：自动切换到下一个可用账号后，立即弹出 macOS 原生系统通知。
