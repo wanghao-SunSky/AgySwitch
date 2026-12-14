@@ -12,88 +12,111 @@ enum QuotaParser {
 
     // Logs may include arbitrary prompt text and credentials. Only typed event fields leave this parser.
     private static let glog = regex(#"^([IWEF])\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+\s+([^:\]\r\n]+):\d+\]\s*"#)
-    private static let signals: [(ExhaustionReason, String)] = [
-        (.stopReason, "STOP_REASON_QUOTA_EXHAUSTED"),
-        (.errorCode, "ERROR_CODE_RESOURCE_EXHAUSTED"),
-        (.capacity, "MODEL_CAPACITY_EXHAUSTED"),
-        (.resource, "RESOURCE_EXHAUSTED|ResourceExhausted"),
-        (.quota, #"QUOTA_EXHAUSTED|out\s+of\s+quota|quota\s+(?:exhausted|exceeded)|individual\s+quota\s+reached"#),
-        (.http429, #"(?:HTTP(?:/\d+(?:\.\d+)?)?\s+|(?:status(?:[ _-]code)?|code)["']?\s*(?:[=:]\s*|\s+)["']?)429|Too\s+Many\s+Requests"#)
-    ]
-    private static let signal = regex(#"(?<!\w)(?:"# + signals.map { "(" + $0.1 + ")" }.joined(separator: "|") + #")(?!\w)"#, insensitive: true)
-    private static let errorContext = regex(#"\b(?:error|failed|failure|exception|denied|rejected|returned|request|response|status|rate[ -]limit(?:ed)?)\b"#, insensitive: true)
-    private static let nonError = regex(
-        #"\b(?:retry_model_capacity_exhausted|model[ _-]config(?:uration)?|feature[ _-]flag|loaded\s+config|retry[ _-]policy|example\s+(?:error|status)|expected\s+status|oauth\s+setup\s+failed|dynamic\s+client\s+registration|client\s+registration\s+failed|invalid_client_metadata|mcp\s+server)\b|^(?:user\s+prompt|model\s+output|prompt\s+text|response\s+text)\s*[:=]|^Monitor\s+\S+\s+FINISHED\b"#,
+    // Transport status alone never authorizes a switch, even on a generation endpoint.
+    private static let generationRPC = regex(
+        #"^Failed to make code assist backend request \(https://(?:daily-)?cloudcode-pa\.googleapis\.com/v1internal:(?:streamGenerateContent|generateContent)\):\s*"#
+    )
+    private static let terminalReport = regex(
+        #"^(?:agent executor error: )?(?:generating and executing:|Individual quota reached\b|(?:STOP_REASON_QUOTA_EXHAUSTED|QUOTA_EXHAUSTED|ERROR_CODE_RESOURCE_EXHAUSTED|RESOURCE_EXHAUSTED)\b)"#
+    )
+    private static let accountQuota = regex(
+        #"\b(?:STOP_REASON_QUOTA_EXHAUSTED|QUOTA_EXHAUSTED|Individual quota reached)\b"#,
         insensitive: true
     )
+    private static let capacity = regex(#"\b(?:MODEL_CAPACITY_EXHAUSTED|RATE_LIMIT_EXCEEDED)\b"#, insensitive: true)
     private static let inFlightRetry = regex(
         #"\b(?:CallWithRetry|Run):\s*attempt\s+\d+(?:/\d+)?\s+failed\b|\battempt\s+\d+(?:/\d+)?\s+failed\b.*\bretrying\s+in\b|\bretrying\s+in\s+[0-9]+(?:\.[0-9]+)?\s*(?:ns|µs|us|ms|[smh])\b|\bwill\s+retry\b"#,
         insensitive: true
     )
-    private static let ignoredSource = regex(
-        #"^(?:mcp[_a-z0-9-]*|.*_mcp(?:_.*)?|.*plugin.*|runner|browser|web[_a-z0-9-]*|fetch[_a-z0-9-]*|extract_searchable_content|reconcile_summaries|cache)\.go$"#,
-        insensitive: true
-    )
-    private static let googleQuotaContext = regex(
-        #"\b(?:cloudcode-pa\.googleapis\.com|aicode\.googleapis\.com|STOP_REASON_QUOTA_EXHAUSTED|ERROR_CODE_RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|RESOURCE_EXHAUSTED|ResourceExhausted|QUOTA_EXHAUSTED|out\s+of\s+quota|quota\s+(?:exhausted|exceeded|will\s+reset)|individual\s+quota\s+reached)\b"#,
-        insensitive: true
-    )
-    private static let resetField = #"(?:reset[_ -]?time|quota[_ -]?reset[_ -]?time)"#
+    private static let resetField = #"(?:reset[_ -]?time|quota[_ -]?reset[_ -]?time(?:stamp)?)"#
     private static let relativeField = #"(?:try\s+again\s+in|retry[ _-]*after|(?:quota\s+(?:will\s+)?)?resets?\s+(?:in|after))"#
     private static let absolute = regex(#"\b"# + resetField + #"["']?\s*[:=]\s*["']?(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(\.\d+)?([Zz]|[+-]\d{2}:?\d{2})?"#, insensitive: true)
-    private static let relative = regex(#"\b"# + relativeField + #"(?:["']?\s*[:=])?\s*["']?((?:[0-9]{1,8}[ \t\r\n\f\x0B]*[dhms][ \t\r\n\f\x0B]*)+)(?![A-Za-z0-9_])"#, insensitive: true)
-    private static let durationPart = regex(#"([0-9]{1,8})\s*([dhms])"#, insensitive: true)
     private static let precisePart = #"([0-9]+(?:\.[0-9]+)?)\s*(ns|µs|us|ms|[dhms])"#
     private static let preciseDurationPart = regex(precisePart, insensitive: true)
     private static let preciseRelative = regex(
         #"\b(?:"# + relativeField + #"|retryDelay|quotaResetDelay)(?:["']?\s*[:=])?\s*["']?((?:"# +
         precisePart + #"\s*)+)\b"#, insensitive: true
     )
-    private static let resetContinuation = regex(#"^[\s{"']*(?:"# + resetField + "|" + relativeField + #")\b"#, insensitive: true)
+    private static let resetContinuation = regex(#"^[\s{"']*(?:"# + resetField + "|" + relativeField + #"|quotaResetDelay|retryDelay)\b"#, insensitive: true)
     private static let account = regex(#"\b(?:id_token_email|idTokenEmail|account_email|accountEmail)["']?\s*[:=]\s*["']?("# + Validation.emailPattern + ")", insensitive: true)
     private static let authResult = regex(#"\bapplyAuthResult:\s*email=("# + Validation.emailPattern + ")", insensitive: true)
 
-    static func event(in lines: [String], now: Double, owner: String?) -> QuotaEvent? {
-        var ignoringContinuation = false
-        return event(in: lines, now: now, owner: owner, ignoringContinuation: &ignoringContinuation)
+    // Only retain an unfinished generation error. Other records, including orphan JSON
+    // continuations at startup or after truncation, cannot start a quota event.
+    struct Record {
+        let header: String
+        var json: String
+        var lines = 1
     }
 
-    static func event(in lines: [String], now: Double, owner: String?,
-                      ignoringContinuation: inout Bool) -> QuotaEvent? {
+    static func event(in lines: [String], now: Double, owner: String?) -> QuotaEvent? {
+        var record: Record?
+        return event(in: lines, now: now, owner: owner, record: &record)
+    }
+
+    static func event(in lines: [String], now: Double, owner: String?, record: inout Record?) -> QuotaEvent? {
         for (index, line) in lines.enumerated() {
             let (body, severity, source) = split(line)
-            if severity != nil {
-                ignoringContinuation = isIgnoredEntry(source: source, body: body)
-            } else if first(inFlightRetry, in: body) != nil {
-                ignoringContinuation = true
+            if let severity {
+                record = nil
+                guard severity == "E" || severity == "F" else { continue }
+                switch source {
+                case "errorreport.go":
+                    guard first(terminalReport, in: body) != nil else { continue }
+                case "generate_image.go":
+                    guard body.hasPrefix("error generating image:") else { continue }
+                case "http_helpers.go":
+                    guard first(generationRPC, in: body) != nil else { continue }
+                default: continue
+                }
+                if let brace = body.firstIndex(of: "{") {
+                    record = Record(header: String(body[..<brace]), json: String(body[brace...]))
+                } else {
+                    let extra = continuation(lines.dropFirst(index + 1).prefix(6))
+                    if let event = classify(body, context: ([body] + extra).joined(separator: "\n"), now: now, owner: owner) {
+                        return event
+                    }
+                    continue
+                }
+            } else if record != nil {
+                record?.lines += 1
+                record?.json.append("\n" + body)
             }
-            guard !ignoringContinuation, first(nonError, in: body) == nil,
-                  let matched = first(signal, in: body), let range = Range(matched.range, in: body) else {
+            guard let current = record else { continue }
+            guard current.lines <= 64, current.json.utf8.count <= 16 * 1024 else {
+                record = nil
                 continue
             }
-            if severity == "I", first(errorContext, in: body) == nil,
-               !body[..<range.lowerBound].trimmingCharacters(in: CharacterSet(charactersIn: " {\"'")).isEmpty {
-                continue
-            }
-            guard let reasonIndex = signals.indices.first(where: { matched.range(at: $0 + 1).location != NSNotFound })
+            guard body.last(where: { !$0.isWhitespace }) == "}",
+                  let root = try? JSONSerialization.jsonObject(with: Data(current.json.utf8)) as? [String: Any]
             else { continue }
-            let reason = signals[reasonIndex].0
-            let before = lines[max(index - 4, 0)..<index].reversed().map(split)
-                .prefix { $0.1 == nil }.map { $0.0 }.reversed()
-            let after = continuation(lines[(index + 1)..<min(lines.count, index + 12)])
-            let context = ([body] + before + after).joined(separator: "\n")
-            if reason == .http429, severity == "W" || severity == "I", first(googleQuotaContext, in: context) == nil {
-                continue
+            record = nil
+            let error = root["error"] as? [String: Any] ?? root
+            let details = error["details"] as? [[String: Any]] ?? []
+            let reasons = ([error] + details).compactMap { $0["reason"] as? String }
+            let message = error["message"] as? String ?? ""
+            let evidence = ([current.header, message] + reasons).joined(separator: " ")
+            if let event = classify(evidence, context: current.header + current.json, now: now, owner: owner) {
+                return event
             }
-            let parsedReset = resetAt(in: context, now: now)
-            if isTransientReset(in: context, resetAt: parsedReset, now: now) {
-                ignoringContinuation = true
-                continue
-            }
-            let email = first(account, in: context).flatMap { capture($0, at: 1, in: context)?.lowercased() } ?? owner
-            return QuotaEvent(reason: reason, resetAt: parsedReset, email: email)
         }
         return nil
+    }
+
+    private static func classify(_ evidence: String, context: String, now: Double, owner: String?) -> QuotaEvent? {
+        guard first(capacity, in: context) == nil, first(inFlightRetry, in: context) == nil else { return nil }
+        let reset = resetAt(in: context, now: now)
+        let modelReset = evidence.contains("You have exhausted your capacity on this model. Your quota will reset after")
+        guard first(accountQuota, in: evidence) != nil || (modelReset && reset != nil),
+              !isTransientReset(in: context, resetAt: reset, now: now) else { return nil }
+        let reason: ExhaustionReason
+        if evidence.contains("STOP_REASON_QUOTA_EXHAUSTED") { reason = .stopReason }
+        else if evidence.contains("ERROR_CODE_RESOURCE_EXHAUSTED") { reason = .errorCode }
+        else if evidence.contains("RESOURCE_EXHAUSTED") || evidence.contains("ResourceExhausted") { reason = .resource }
+        else if evidence.contains("429") { reason = .http429 }
+        else { reason = .quota }
+        let email = first(account, in: context).flatMap { capture($0, at: 1, in: context)?.lowercased() } ?? owner
+        return QuotaEvent(reason: reason, resetAt: reset, email: email)
     }
 
     static func authEmail(in lines: [String]) -> String? {
@@ -109,9 +132,7 @@ enum QuotaParser {
     }
 
     static func continuation<S: Sequence>(_ lines: S) -> [String] where S.Element == String {
-        lines.map(split).prefix { body, severity, _ in
-            severity == nil || first(resetContinuation, in: body) != nil
-        }.map { $0.0 }
+        Array(lines.prefix { first(resetContinuation, in: $0) != nil })
     }
 
     static func resetAt(in text: String, now: Double) -> Double? {
@@ -132,40 +153,26 @@ enum QuotaParser {
             let time = date.timeIntervalSince1970 + fraction
             if Validation.timestamp(time), time > now { return time }
         }
-        for match in relative.matches(in: text, range: fullRange(text)) {
-            guard let duration = capture(match, at: 1, in: text) else { continue }
-            let total = durationPart.matches(in: duration, range: fullRange(duration)).reduce(0.0) { total, part in
-                let number = capture(part, at: 1, in: duration).flatMap(Double.init) ?? 0
-                let unit = capture(part, at: 2, in: duration)?.lowercased()
-                let seconds: Double = unit == "d" ? 86_400 : unit == "h" ? 3600 : unit == "m" ? 60 : 1
-                return total + number * seconds
-            }
-            if total > 0, total <= 253_402_300 { return now + total }
-        }
-        return nil
+        return delays(in: text).first(where: { $0 >= 1 && $0 <= 253_402_300 }).map { now + $0 }
     }
 
     static func isTransientReset(in text: String, resetAt: Double?, now: Double) -> Bool {
-        if let resetAt { return resetAt - now < minimumResetDuration }
+        if let resetAt, resetAt - now < minimumResetDuration { return true }
+        return delays(in: text).contains { $0 > 0 && $0 < minimumResetDuration }
+    }
 
+    private static func delays(in text: String) -> [Double] {
         let unitSeconds: [String: Double] = [
             "d": 86_400, "h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9
         ]
-        for match in preciseRelative.matches(in: text, range: fullRange(text)) {
-            guard let duration = capture(match, at: 1, in: text) else { continue }
-            let total = preciseDurationPart.matches(in: duration, range: fullRange(duration)).reduce(0.0) { total, part in
+        return preciseRelative.matches(in: text, range: fullRange(text)).compactMap { match in
+            guard let duration = capture(match, at: 1, in: text) else { return nil }
+            return preciseDurationPart.matches(in: duration, range: fullRange(duration)).reduce(0.0) { total, part in
                 let number = capture(part, at: 1, in: duration).flatMap(Double.init) ?? 0
                 let unit = capture(part, at: 2, in: duration)?.lowercased() ?? ""
                 return total + number * (unitSeconds[unit] ?? 0)
             }
-            if total > 0, total < minimumResetDuration { return true }
         }
-        return false
-    }
-
-    private static func isIgnoredEntry(source: String?, body: String) -> Bool {
-        if let source, first(ignoredSource, in: source) != nil { return true }
-        return first(nonError, in: body) != nil || first(inFlightRetry, in: body) != nil
     }
 
     private static func split(_ line: String) -> (String, String?, String?) {
@@ -235,7 +242,7 @@ final class LogTail {
         var offset: off_t = 0
         var fragment = Data()
         var discarding = false
-        var ignoringContinuation = false
+        var record: QuotaParser.Record?
         var needsHeaderOwner = false
         var needsDiscardCheck = false
         var pending: QuotaEvent?
@@ -246,7 +253,7 @@ final class LogTail {
                 offset = 0
                 fragment = Data()
                 discarding = false
-                ignoringContinuation = false
+                record = nil
                 needsHeaderOwner = false
                 needsDiscardCheck = false
                 pending = nil
@@ -419,13 +426,12 @@ final class LogTail {
                     }
                 }
             }
+            if !detect { cursor.record = nil }
             if var pending = cursor.pending {
                 if detect {
                     let continuationText = QuotaParser.continuation(lines.prefix(6)).joined(separator: "\n")
                     let parsedReset = QuotaParser.resetAt(in: continuationText, now: now)
-                    if QuotaParser.isTransientReset(in: continuationText, resetAt: parsedReset, now: now) {
-                        cursor.ignoringContinuation = true
-                    } else {
+                    if !QuotaParser.isTransientReset(in: continuationText, resetAt: parsedReset, now: now) {
                         pending.resetAt = parsedReset
                         events.append(pending)
                     }
@@ -433,7 +439,7 @@ final class LogTail {
                 cursor.pending = nil
             }
             if detect, let event = QuotaParser.event(in: lines, now: now, owner: cursor.owner,
-                                                     ignoringContinuation: &cursor.ignoringContinuation) {
+                                                     record: &cursor.record) {
                 if event.resetAt != nil { events.append(event) }
                 else { cursor.pending = event }
             }
