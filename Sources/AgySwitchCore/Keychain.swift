@@ -75,6 +75,11 @@ public struct MacKeychain: Keychain {
 
     typealias Runner = ([String], Data?) throws -> Result
     static let activeService = "gemini"
+    // agy >= 1.5.16 (unified sign-in) stores credentials under account
+    // "antigravity-unified", while older agy used "antigravity". Read prefers the
+    // new slot and falls back to the legacy one; writes update both so either
+    // agy version keeps working after a switch.
+    static let activeAccountUnified = "antigravity-unified"
     static let activeAccount = "antigravity"
     static let vaultService = "agy-acct-vault"
     static let executable = "/usr/bin/security"
@@ -101,6 +106,20 @@ public struct MacKeychain: Keychain {
     }
 
     public func read(service: String, account: String) throws -> Data? {
+        if service == Self.activeService {
+            if account == Self.activeAccount || account == Self.activeAccountUnified {
+                // Prefer the unified slot used by agy >= 1.5.16, then fall back
+                // to the legacy slot used by older agy builds.
+                if let raw = try readSingle(service: service, account: Self.activeAccountUnified) {
+                    return raw
+                }
+                return try readSingle(service: service, account: Self.activeAccount)
+            }
+        }
+        return try readSingle(service: service, account: account)
+    }
+
+    private func readSingle(service: String, account: String) throws -> Data? {
         if let cache {
             try cache.requireUnlocked()
             return try cache.read(service: service, account: account) { try readPassword(service, account) }
@@ -130,6 +149,18 @@ public struct MacKeychain: Keychain {
     }
 
     public func write(service: String, account: String, raw: Data) throws {
+        if service == Self.activeService,
+           account == Self.activeAccount || account == Self.activeAccountUnified {
+            // Mirror the credentials into both the unified slot (agy >= 1.5.16)
+            // and the legacy slot so any installed agy version picks them up.
+            try writeSingle(service: service, account: Self.activeAccountUnified, raw: raw)
+            try writeSingle(service: service, account: Self.activeAccount, raw: raw)
+            return
+        }
+        try writeSingle(service: service, account: account, raw: raw)
+    }
+
+    private func writeSingle(service: String, account: String, raw: Data) throws {
         try cache?.requireUnlocked()
         let command = try Self.writeCommand(service: service, account: account, raw: raw, path: path)
         guard try execute(["-i"], input: command).status == 0 else {
@@ -143,7 +174,10 @@ public struct MacKeychain: Keychain {
     }
 
     public func clearActiveLogin() throws {
-        try deleteEntry(service: Self.activeService, account: Self.activeAccount, failure: .activeLoginDelete)
+        // Clear both the unified and legacy active slots so a re-login cannot be
+        // picked up from either location.
+        try deleteEntry(service: Self.activeService, account: Self.activeAccountUnified, failure: .activeLoginDelete)
+        try? deleteEntry(service: Self.activeService, account: Self.activeAccount, failure: .activeLoginDelete)
     }
 
     private func deleteEntry(service: String, account: String, failure: AppError) throws {
