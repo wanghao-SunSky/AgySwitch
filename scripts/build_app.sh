@@ -10,6 +10,7 @@ if [[ "$mode" != --install && "$mode" != --build-only ]] || (( $# > 1 )); then
 fi
 
 swift build -c release --arch arm64 --product AgySwitch
+swift build -c release --arch arm64 --product AgySwitchCLI
 bin_dir="$(swift build -c release --arch arm64 --show-bin-path)"
 stage="$(mktemp -d "$root/.build/package.XXXXXX")"
 install_stage=""
@@ -26,8 +27,14 @@ cleanup() {
 trap cleanup EXIT
 
 bundle="$stage/AgySwitch.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$bundle/Contents/Helpers"
 cp "$bin_dir/AgySwitch" "$bundle/Contents/MacOS/AgySwitch"
+# CLI companion: same build, same version, shipped inside the app bundle.
+# Use it as: /Applications/AgySwitch.app/Contents/Helpers/agyswitch <list|switch|usage>
+cli_bin="$bin_dir/AgySwitchCLI"
+if [[ -x "$cli_bin" ]]; then
+    cp "$cli_bin" "$bundle/Contents/Helpers/agyswitch"
+fi
 cp "$root/Resources/Info.plist" "$bundle/Contents/Info.plist"
 swift "$root/scripts/generate_icon.swift" "$stage/AppIcon.iconset"
 iconutil --convert icns "$stage/AppIcon.iconset" --output "$bundle/Contents/Resources/AppIcon.icns"
