@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "AgySwitchCore"),
         .target(name: "AgySwitchUI", dependencies: ["AgySwitchCore"]),
         .executableTarget(name: "AgySwitch", dependencies: ["AgySwitchCore", "AgySwitchUI"]),
+        .executableTarget(name: "AgySwitchCLI", dependencies: ["AgySwitchCore"]),
         .executableTarget(name: "AgySwitchPreview", dependencies: ["AgySwitchUI"]),
         .testTarget(name: "AgySwitchCoreTests", dependencies: ["AgySwitchCore"]),
         .testTarget(name: "AgySwitchUITests", dependencies: ["AgySwitchCore", "AgySwitchUI"])

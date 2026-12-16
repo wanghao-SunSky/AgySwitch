@@ -80,6 +80,20 @@ xattr -cr /Applications/AgySwitch.app
 
 ## 核心特性 · Core Features
 
+### 内置 CLI：`agyswitch`（v0.4.0+）
+
+app 内置同名命令行（`/Applications/AgySwitch.app/Contents/Helpers/agyswitch`，与 GUI 同构建、共享同一账号库），支持三件事：
+
+```bash
+agyswitch list                   # 列出已保存账号，* 标记当前活跃
+agyswitch switch <alias|email>   # 切换账号（切换后需重启 agy 客户端）
+agyswitch usage [alias|email]    # 查询额度，默认当前账号；--all 查全部
+```
+
+建议 symlink 到 PATH：`ln -sfn /Applications/AgySwitch.app/Contents/Helpers/agyswitch ~/bin/agyswitch`
+
+**给 AI Agent 用**：仓库根目录的 [`SKILL.md`](SKILL.md) 是标准的 Agent Skills 格式描述文件——把它丢给 Claude Code / Codex / Antigravity / Cursor 等任意 agent，agent 即可直接调用这个 CLI 管理你的 agy 账号（查账号、切换、查额度）。
+
 ### 1. 官方 `agy usage --json` 全账号悬停查额度（需 `agy >= 1.5.22`）
 - **悬停即看，全仓零 `URLSession`**：鼠标悬停任意已保存账号（含当前活跃号与非活跃号），即可直观查看 **Gemini** 与 **Claude / GPT** 的 **5 小时剩余**、**周剩余** 百分比及重置倒计时。
 - **与 T3 Code 同源的官方 CLI 路径**：

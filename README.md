@@ -80,6 +80,20 @@ Heavy daily usage of frontier models in Google Antigravity CLI (`agy`) quickly e
 
 ## Core Features
 
+### Built-in CLI: `agyswitch`
+
+The app ships a CLI companion at `/Applications/AgySwitch.app/Contents/Helpers/agyswitch` (same build, same account pool as the GUI) with three commands:
+
+```bash
+agyswitch list                   # list saved accounts; * marks the active one
+agyswitch switch <alias|email>   # switch account (restart agy clients to apply)
+agyswitch usage [alias|email]    # plan-quota, default: active; --all for every account
+```
+
+Symlink it onto your PATH: `ln -sfn /Applications/AgySwitch.app/Contents/Helpers/agyswitch ~/bin/agyswitch`
+
+**For AI agents**: the repo-root [`SKILL.md`](SKILL.md) is a standard Agent Skills description file — hand it to Claude Code / Codex / Antigravity / Cursor (or any agent) and the agent can drive this CLI for you (inspect accounts, switch, check quota).
+
 ### 1. Hover Quota Inspection via Official `agy usage --json` (`agy >= 1.5.22`)
 - **All Accounts on Hover**: Hover over any saved account row (active or inactive) to inspect its live **5-hour** and **weekly** remaining quota and reset countdown for both **Gemini** and **Claude / GPT**—with **zero `URLSession` or custom HTTP calls** in AgySwitch.
 - **Same Official CLI Path as T3 Code**:
