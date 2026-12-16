@@ -207,6 +207,10 @@ public struct Registry: Codable, Equatable {
         && (lastActiveAlias.map { alias in accounts.contains { $0.alias == alias } } ?? true)
     }
 
+    public func publicIndex(email: String) -> Int? { index(email: email) }
+
+    public func publicIndex(alias: String) -> Int? { index(alias: alias) }
+
     func index(email: String) -> Int? {
         accounts.firstIndex { $0.email.lowercased() == email.lowercased() }
     }
